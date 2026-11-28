@@ -18,6 +18,9 @@ export type BackupSettings = {
   darkMode: boolean
   secondaryCurrencySymbol: string
   secondaryCurrencyName: string
+  showSecondaryForUsdServices: boolean
+  showUsdForSecondaryServices: boolean
+  showDualCurrencyDocuments: boolean
   companyProfile: BackupCompanyProfile
   measurementUnits: MeasurementUnit[]
 }
@@ -119,6 +122,18 @@ const currentSettingsFields: (keyof BackupSettings)[] = [
   'darkMode',
   'secondaryCurrencySymbol',
   'secondaryCurrencyName',
+  'showSecondaryForUsdServices',
+  'showUsdForSecondaryServices',
+  'showDualCurrencyDocuments',
+]
+const previouslySupportedSettingsFields: (keyof BackupSettings)[] = [
+  'secondaryCurrencyEnabled',
+  'exchangeRate',
+  'darkMode',
+  'secondaryCurrencySymbol',
+  'secondaryCurrencyName',
+  'companyProfile',
+  'measurementUnits',
 ]
 const settingsFields: (keyof BackupSettings)[] = [...currentSettingsFields, 'companyProfile', 'measurementUnits']
 
@@ -162,6 +177,15 @@ function normalizedSettings(value: unknown): BackupSettings {
     darkMode: data.darkMode === true,
     secondaryCurrencySymbol,
     secondaryCurrencyName,
+    showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
+      ? data.showSecondaryForUsdServices
+      : true,
+    showUsdForSecondaryServices: typeof data.showUsdForSecondaryServices === 'boolean'
+      ? data.showUsdForSecondaryServices
+      : true,
+    showDualCurrencyDocuments: typeof data.showDualCurrencyDocuments === 'boolean'
+      ? data.showDualCurrencyDocuments
+      : true,
     companyProfile: {
       name: text(companyData.name, 100),
       offerings: text(companyData.offerings, 300),
@@ -569,6 +593,9 @@ export async function readBackupArchive(file: File): Promise<ValidatedBackup> {
   const previousSettingsCount = (legacySettingsFields.length + 1) * 2
     + (payload.invoiceCounter === null ? 0 : 1)
     + (payload.cloudinarySettings ? 2 : 0)
+  const previouslySupportedSettingsCount = previouslySupportedSettingsFields.length * 2
+    + (payload.invoiceCounter === null ? 0 : 1)
+    + (payload.cloudinarySettings ? 2 : 0)
   const legacySettingsCount = legacySettingsFields.length * 2
     + (payload.invoiceCounter === null ? 0 : 1)
     + (payload.cloudinarySettings ? 2 : 0)
@@ -579,6 +606,7 @@ export async function readBackupArchive(file: File): Promise<ValidatedBackup> {
     && ((isRecord(payloadValue.userSettings) && 'measurementUnits' in payloadValue.userSettings)
       || (isRecord(payloadValue.localSettings) && 'measurementUnits' in payloadValue.localSettings))
   const settingsCountMatches = manifestValue.counts.settings === expectedSettingsCount
+    || manifestValue.counts.settings === previouslySupportedSettingsCount
     || (!hasMeasurementUnits
       && manifestValue.counts.settings === (hasCompanyProfile ? previousSettingsCount : legacySettingsCount))
   if (manifestValue.references.products !== 'users/{dataUserId}/products/{productId}'

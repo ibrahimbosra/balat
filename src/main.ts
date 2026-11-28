@@ -55,6 +55,8 @@ const db = getFirestore()
 const appRoot = document.querySelector<HTMLDivElement>('#app')!
 
 type ServiceUnit = string
+type CurrencyCode = 'USD' | 'SECONDARY'
+type CurrencyAmounts = Partial<Record<CurrencyCode, number>>
 
 type AppSettings = {
   secondaryCurrencyEnabled: boolean
@@ -62,6 +64,9 @@ type AppSettings = {
   darkMode: boolean
   secondaryCurrencySymbol: string
   secondaryCurrencyName: string
+  showSecondaryForUsdServices: boolean
+  showUsdForSecondaryServices: boolean
+  showDualCurrencyDocuments: boolean
   companyProfile: CompanyProfile
   measurementUnits: MeasurementUnit[]
 }
@@ -88,7 +93,7 @@ type WorkService = {
   id: string
   name: string
   price: number
-  currencyCode: string
+  currencyCode: CurrencyCode
   unit: ServiceUnit
   description: string
   createdAt: string
@@ -109,6 +114,12 @@ type Customer = {
 
 type InvoicePayment = {
   amount: number
+  currencyCode: CurrencyCode
+  exchangeRateAtPayment: number | null
+  secondaryCurrencyNameAtPayment: string
+  secondaryCurrencySymbolAtPayment: string
+  allocationCurrencyCode: CurrencyCode
+  allocatedAmount: number
   date: string
   note: string
   createdAt: string
@@ -121,12 +132,14 @@ type StoredInvoiceItem = {
   unit: string
   unitPrice: number
   total: number
+  currencyCode: CurrencyCode
 }
 
 type InvoiceUnitTotal = {
   unit: string
   quantity: number
   amount: number | null
+  currencyCode: CurrencyCode
 }
 
 type InvoiceExportFormat = 'image' | 'image-high'
@@ -137,6 +150,7 @@ type StoredInvoiceDiscount = {
   mode: 'percentage' | 'amount'
   value: number
   amount: number
+  currencyCode: CurrencyCode
 } | null
 
 type StoredInvoiceEditableItem = {
@@ -148,7 +162,7 @@ type StoredInvoiceEditableItem = {
   price: string
   unit: string
   unitCode: ServiceUnit | null
-  currencyCode: string
+  currencyCode: CurrencyCode
 }
 
 type InvoiceRecord = {
@@ -162,6 +176,7 @@ type InvoiceRecord = {
   unitTotals: InvoiceUnitTotal[]
   items: StoredInvoiceEditableItem[]
   total: number
+  totalsByCurrency: CurrencyAmounts
   discount: StoredInvoiceDiscount
   exportFormat: InvoiceExportFormat
   exportDate: string
@@ -172,6 +187,9 @@ type InvoiceRecord = {
   workshopName: string
   responsibleTeacherName: string
   payments: InvoicePayment[]
+  exchangeRateAtIssue: number | null
+  secondaryCurrencyNameAtIssue: string
+  secondaryCurrencySymbolAtIssue: string
   savedAt: string
   createdAt: string
   updatedAt: string
@@ -186,6 +204,9 @@ const defaultSettings: AppSettings = {
   darkMode: true,
   secondaryCurrencySymbol: '',
   secondaryCurrencyName: '',
+  showSecondaryForUsdServices: true,
+  showUsdForSecondaryServices: true,
+  showDualCurrencyDocuments: true,
   companyProfile: { name: '', offerings: '', details: '', address: '', contacts: [] },
   measurementUnits: systemMeasurementUnits,
 }
@@ -277,6 +298,15 @@ function safeSettings(value: unknown): AppSettings {
     darkMode: typeof data.darkMode === 'boolean' ? data.darkMode : true,
     secondaryCurrencySymbol: typeof data.secondaryCurrencySymbol === 'string' ? data.secondaryCurrencySymbol.trim().slice(0, 15) : '',
     secondaryCurrencyName: typeof data.secondaryCurrencyName === 'string' ? data.secondaryCurrencyName.trim().slice(0, 40) : '',
+    showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
+      ? data.showSecondaryForUsdServices
+      : true,
+    showUsdForSecondaryServices: typeof data.showUsdForSecondaryServices === 'boolean'
+      ? data.showUsdForSecondaryServices
+      : true,
+    showDualCurrencyDocuments: typeof data.showDualCurrencyDocuments === 'boolean'
+      ? data.showDualCurrencyDocuments
+      : true,
     companyProfile: safeCompanyProfile(data.companyProfile),
     measurementUnits: normalizeMeasurementUnits(data.measurementUnits),
   }
@@ -299,6 +329,38 @@ function secondaryCurrencyLabel() {
 
 function formatSecondaryCurrency(value: number) {
   return `${money(value)} ${secondaryCurrencyLabel()}`
+}
+
+function formatSecondaryCurrencyAtRate(
+  usdAmount: number,
+  exchangeRate: number | null | undefined,
+  currencyName: string | undefined,
+  currencySymbol: string | undefined,
+) {
+  if (
+    !Number.isFinite(usdAmount)
+    || !Number.isFinite(exchangeRate)
+    || (exchangeRate ?? 0) <= 0
+    || !currencyName?.trim()
+    || !currencySymbol?.trim()
+  ) return null
+  return `${money(usdAmount * exchangeRate!)} ${currencyName.trim()} (${currencySymbol.trim()})`
+}
+
+function invoiceSecondaryEquivalent(
+  data: InvoiceExportData,
+  amount: number,
+  currencyCode: CurrencyCode = 'USD',
+) {
+  if (!settings.showDualCurrencyDocuments) return null
+  const otherCurrency: CurrencyCode = currencyCode === 'USD' ? 'SECONDARY' : 'USD'
+  const converted = convertCurrencyAmount(amount, currencyCode, otherCurrency, data.exchangeRateAtIssue)
+  if (converted === null) return null
+  if (otherCurrency === 'USD') return `${money(converted)} ${USD_CURRENCY_SYMBOL}`
+  const name = (data.secondaryCurrencyNameAtIssue || '').trim()
+  const symbol = (data.secondaryCurrencySymbolAtIssue || '').trim()
+  if (!name || !symbol) return null
+  return `${money(converted)} ${name} (${symbol})`
 }
 
 function safeCompanyProfile(value: unknown): CompanyProfile {
@@ -385,9 +447,7 @@ function parseWorkService(id: string, data: Record<string, unknown>): WorkServic
     id,
     name,
     price,
-    currencyCode: typeof data.currencyCode === 'string' && data.currencyCode.trim()
-      ? (data.currencyCode.trim().toUpperCase() === 'USD' ? 'USD' : 'SECONDARY')
-      : 'USD',
+    currencyCode: parseCurrencyCode(data.currencyCode),
     unit,
     description: typeof data.description === 'string' ? data.description.trim() : '',
     createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
@@ -518,6 +578,25 @@ function normalizeInvoiceNumber(value: string): string {
   return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+(?=\d)/, '') : trimmed
 }
 
+function parseCurrencyCode(value: unknown): CurrencyCode {
+  return typeof value === 'string' && value.trim().toUpperCase() === 'SECONDARY'
+    ? 'SECONDARY'
+    : 'USD'
+}
+
+function parseCurrencyAmounts(value: unknown): CurrencyAmounts {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const data = value as Record<string, unknown>
+  const amounts: CurrencyAmounts = {}
+  for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+    const amount = data[currencyCode]
+    if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
+      amounts[currencyCode] = amount
+    }
+  }
+  return amounts
+}
+
 function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceRecord | null {
   const invoiceNumber = typeof data.invoiceNumber === 'string' ? normalizeInvoiceNumber(data.invoiceNumber) : ''
   if (!invoiceNumber) return null
@@ -540,6 +619,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       unit: typeof item.unit === 'string' ? item.unit : '',
       unitPrice,
       total,
+      currencyCode: parseCurrencyCode(item.currencyCode),
     }
   }) : []
   const unitTotals = Array.isArray(data.unitTotals) ? data.unitTotals.map((entry) => {
@@ -548,6 +628,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       unit: typeof item.unit === 'string' ? item.unit : '',
       quantity: typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : 0,
       amount: typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : null,
+      currencyCode: parseCurrencyCode(item.currencyCode),
     }
   }) : []
   const items: StoredInvoiceEditableItem[] = Array.isArray(data.items) ? data.items.filter((entry) =>
@@ -566,9 +647,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       price: typeof item.price === 'string' ? item.price : (typeof item.price === 'number' ? String(item.price) : ''),
       unit: typeof item.unit === 'string' ? item.unit : '',
       unitCode,
-      currencyCode: typeof item.currencyCode === 'string' && item.currencyCode.trim()
-        ? (item.currencyCode.trim().toUpperCase() === 'USD' ? 'USD' : 'SECONDARY')
-        : 'USD',
+      currencyCode: parseCurrencyCode(item.currencyCode),
     }
   }) : []
   const discount: StoredInvoiceDiscount = data.discount && typeof data.discount === 'object'
@@ -577,13 +656,33 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       const mode = d.mode === 'percentage' ? 'percentage' : d.mode === 'amount' ? 'amount' : null
       const value = typeof d.value === 'number' && Number.isFinite(d.value) ? d.value : NaN
       const amount = typeof d.amount === 'number' && Number.isFinite(d.amount) ? d.amount : NaN
-      return mode && Number.isFinite(value) && Number.isFinite(amount) ? { mode, value, amount } : null
+      return mode && Number.isFinite(value) && Number.isFinite(amount)
+        ? { mode, value, amount, currencyCode: parseCurrencyCode(d.currencyCode) }
+        : null
     })()
     : null
   let payments = Array.isArray(data.payments) ? data.payments.map((entry) => {
     const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
     return {
       amount: typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : 0,
+      currencyCode: parseCurrencyCode(item.currencyCode),
+      exchangeRateAtPayment: typeof item.exchangeRateAtPayment === 'number'
+        && Number.isFinite(item.exchangeRateAtPayment)
+        && item.exchangeRateAtPayment > 0
+        ? item.exchangeRateAtPayment
+        : null,
+      secondaryCurrencyNameAtPayment: typeof item.secondaryCurrencyNameAtPayment === 'string'
+        ? item.secondaryCurrencyNameAtPayment
+        : '',
+      secondaryCurrencySymbolAtPayment: typeof item.secondaryCurrencySymbolAtPayment === 'string'
+        ? item.secondaryCurrencySymbolAtPayment
+        : '',
+      allocationCurrencyCode: parseCurrencyCode(item.allocationCurrencyCode),
+      allocatedAmount: typeof item.allocatedAmount === 'number'
+        && Number.isFinite(item.allocatedAmount)
+        && item.allocatedAmount >= 0
+        ? item.allocatedAmount
+        : (typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : 0),
       date: typeof item.date === 'string' ? item.date : '',
       note: typeof item.note === 'string' ? item.note : '',
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
@@ -592,7 +691,20 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
   if (!payments.length) {
     const upfrontAmount = typeof data.upfrontPayment === 'number' && Number.isFinite(data.upfrontPayment) ? data.upfrontPayment : 0
     const upfrontDate = typeof data.upfrontPaymentDate === 'string' ? data.upfrontPaymentDate : ''
-    if (upfrontAmount > 0) payments = [{ amount: upfrontAmount, date: upfrontDate, note: '', createdAt: '' }]
+    if (upfrontAmount > 0) {
+      payments = [{
+        amount: upfrontAmount,
+        currencyCode: 'USD',
+        exchangeRateAtPayment: null,
+        secondaryCurrencyNameAtPayment: '',
+        secondaryCurrencySymbolAtPayment: '',
+        allocationCurrencyCode: 'USD',
+        allocatedAmount: upfrontAmount,
+        date: upfrontDate,
+        note: '',
+        createdAt: '',
+      }]
+    }
   }
   return {
     id,
@@ -605,6 +717,12 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
     unitTotals,
     items,
     total: typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : 0,
+    totalsByCurrency: (() => {
+      const parsed = parseCurrencyAmounts(data.totalsByCurrency)
+      return Object.keys(parsed).length ? parsed : {
+        USD: typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : 0,
+      }
+    })(),
     discount,
     exportFormat: data.exportFormat === 'image' ? 'image' : 'image-high',
     exportDate: typeof data.exportDate === 'string' ? data.exportDate : '',
@@ -615,6 +733,17 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
     workshopName: typeof data.workshopName === 'string' ? data.workshopName : '',
     responsibleTeacherName: typeof data.responsibleTeacherName === 'string' ? data.responsibleTeacherName : '',
     payments,
+    exchangeRateAtIssue: typeof data.exchangeRateAtIssue === 'number'
+      && Number.isFinite(data.exchangeRateAtIssue)
+      && data.exchangeRateAtIssue > 0
+      ? data.exchangeRateAtIssue
+      : null,
+    secondaryCurrencyNameAtIssue: typeof data.secondaryCurrencyNameAtIssue === 'string'
+      ? data.secondaryCurrencyNameAtIssue
+      : '',
+    secondaryCurrencySymbolAtIssue: typeof data.secondaryCurrencySymbolAtIssue === 'string'
+      ? data.secondaryCurrencySymbolAtIssue
+      : '',
     savedAt: typeof data.savedAt === 'string' ? data.savedAt : '',
     createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
     updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
@@ -881,34 +1010,27 @@ function updateServicesShell() {
     .filter((service) => service.name.toLocaleLowerCase('ar').includes(search))
     .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
   list.innerHTML = visible.length ? visible.map((service, index) => {
-    const secondaryCurrencyConfigured = isSecondaryCurrencyConfigured()
-    const dollarPrice = service.currencyCode === 'USD'
-      ? service.price
-      : secondaryCurrencyConfigured
-        ? service.price / settings.exchangeRate
-        : Number.NaN
-    const secondaryPrice = !secondaryCurrencyConfigured
+    const priceLabel = service.currencyCode === 'USD'
+      ? formatUsdAmount(service.price)
+      : formatSecondaryCurrency(service.price)
+    const equivalent = !isSecondaryCurrencyConfigured()
       ? null
-      : service.currencyCode === 'USD'
-        ? service.price * settings.exchangeRate
-        : service.price
+      : service.currencyCode === 'USD' && settings.showSecondaryForUsdServices
+        ? formatSecondaryCurrency(service.price * settings.exchangeRate)
+        : service.currencyCode !== 'USD' && settings.showUsdForSecondaryServices
+          ? formatUsdAmount(service.price / settings.exchangeRate)
+          : null
     return `
       <article class="service-row">
         <span class="service-order" aria-label="رقم الخدمة ${index + 1}">${index + 1}</span>
         <button class="service-main" type="button" data-edit-service="${service.id}">
           <span class="service-name">${escapeHtml(service.name)}</span>
           ${service.description ? `<span class="service-description">${escapeHtml(service.description)}</span>` : ''}
-          <span class="service-unit">${escapeHtml(serviceUnitLabel(service.unit))}</span>
           <span class="service-details">
+            <span class="service-unit">${escapeHtml(serviceUnitLabel(service.unit))}</span>
             <span class="service-price-cell">
-              <span class="service-price-label">السعر</span>
-              <strong class="service-price">${Number.isFinite(dollarPrice) ? formatUsdAmount(dollarPrice) : 'غير متاح'}</strong>
-            </span>
-            <span class="service-price-cell service-secondary-currency-cell">
-              <span class="service-price-label">السعر بـ${escapeHtml(settings.secondaryCurrencyName || 'العملة الثانوية')}</span>
-              <strong class="service-price">${secondaryPrice === null
-                ? (settings.secondaryCurrencyEnabled ? 'أكمل إعداد العملة الثانوية' : 'غير مفعّلة')
-                : `${money(secondaryPrice)} ${escapeHtml(settings.secondaryCurrencySymbol)}`}</strong>
+              <strong class="service-price">${escapeHtml(priceLabel)}</strong>
+              ${equivalent ? `<small class="service-price-equivalent">≈ ${escapeHtml(equivalent)}</small>` : ''}
             </span>
           </span>
         </button>
@@ -924,7 +1046,7 @@ function updateServicesShell() {
 }
 
 function getCustomerInvoiceSummaries() {
-  const summaries = new Map<string, { total: number; paid: number; remaining: number }>()
+  const recordsByCustomer = new Map<string, InvoiceRecord[]>()
   const roots = invoiceRecords.filter((record) => record.rootId === record.id)
 
   roots.forEach((root) => {
@@ -943,13 +1065,29 @@ function getCustomerInvoiceSummaries() {
       || (matchingCustomers.length === 1 ? matchingCustomers[0] : undefined)
     if (!matchedCustomer) return
 
-    const summary = summaries.get(matchedCustomer.id) || { total: 0, paid: 0, remaining: 0 }
-    summary.total += getInvoiceNetTotal(latest)
-    summary.paid += getInvoicePaidTotal(latest)
-    summary.remaining += getInvoiceRemainingTotal(latest)
-    summaries.set(matchedCustomer.id, summary)
+    const records = recordsByCustomer.get(matchedCustomer.id) || []
+    records.push(latest)
+    recordsByCustomer.set(matchedCustomer.id, records)
   })
 
+  const summaries = new Map<string, {
+    total: CurrencyAmountBucket[]
+    paid: CurrencyAmountBucket[]
+    remaining: CurrencyAmountBucket[]
+  }>()
+  recordsByCustomer.forEach((records, customerId) => {
+    const entries = (getAmounts: (record: InvoiceRecord) => CurrencyAmounts) =>
+      records.map((record) => ({
+        amounts: getAmounts(record),
+        secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+        secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+      }))
+    summaries.set(customerId, {
+      total: aggregateCurrencyBuckets(entries(getInvoiceNetTotals)),
+      paid: aggregateCurrencyBuckets(entries(getInvoicePaidTotals)),
+      remaining: aggregateCurrencyBuckets(entries(getInvoiceRemainingTotals)),
+    })
+  })
   return summaries
 }
 
@@ -976,12 +1114,12 @@ function renderCustomersSection() {
   content.innerHTML = visible.length ? `
     <section class="service-list customers-list">
       ${visible.map((customer, index) => {
-        const summary = invoiceSummaries.get(customer.id) || { total: 0, paid: 0, remaining: 0 }
-        const paymentStatus = summary.total <= 0.00001
+        const summary = invoiceSummaries.get(customer.id) || { total: [], paid: [], remaining: [] }
+        const paymentStatus = !currencyBucketsHaveAmount(summary.total)
           ? null
-          : summary.remaining <= 0.00001
+          : !currencyBucketsHaveAmount(summary.remaining)
             ? { key: 'paid', label: 'مسدد بالكامل' }
-            : summary.paid > 0.00001
+            : currencyBucketsHaveAmount(summary.paid)
               ? { key: 'partial', label: 'مسدد جزئيًا' }
               : { key: 'unpaid', label: 'غير مسدد' }
         return `
@@ -1003,15 +1141,15 @@ function renderCustomersSection() {
               <span class="customer-financials" aria-label="الملخص المالي للزبون">
                 <span class="customer-financial-card customer-financial-card--total">
                   <span class="customer-financial-label">الإجمالي</span>
-                  <strong>${formatUsdAmount(summary.total)}</strong>
+                  <strong>${escapeHtml(formatCurrencyBuckets(summary.total))}</strong>
                 </span>
                 <span class="customer-financial-card customer-financial-card--paid">
                   <span class="customer-financial-label">المسدد</span>
-                  <strong>${formatUsdAmount(summary.paid)}</strong>
+                  <strong>${escapeHtml(formatCurrencyBuckets(summary.paid))}</strong>
                 </span>
-                <span class="customer-financial-card customer-financial-card--remaining ${summary.remaining <= 0.00001 ? 'is-clear' : 'is-due'}">
+                <span class="customer-financial-card customer-financial-card--remaining ${currencyBucketsHaveAmount(summary.remaining) ? 'is-due' : 'is-clear'}">
                   <span class="customer-financial-label">الباقي</span>
-                  <strong>${formatUsdAmount(summary.remaining)}</strong>
+                  <strong>${escapeHtml(formatCurrencyBuckets(summary.remaining))}</strong>
                 </span>
               </span>
             </button>
@@ -1076,13 +1214,21 @@ function updateCustomerDeleteAvailability() {
 
 function renderCustomerAccountStatement(customer: Customer) {
   const linkedInvoices = getCustomerInvoiceRecords(customer)
-  const total = linkedInvoices.reduce((sum, record) => sum + getInvoiceNetTotal(record), 0)
-  const paid = linkedInvoices.reduce((sum, record) => sum + getInvoicePaidTotal(record), 0)
-  const remaining = linkedInvoices.reduce((sum, record) => sum + getInvoiceRemainingTotal(record), 0)
+  const invoiceEntries = (getAmounts: (record: InvoiceRecord) => CurrencyAmounts) =>
+    linkedInvoices.map((record) => ({
+      amounts: getAmounts(record),
+      secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+      secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+    }))
+  const total = aggregateCurrencyBuckets(invoiceEntries(getInvoiceNetTotals))
+  const paid = aggregateCurrencyBuckets(invoiceEntries(getInvoicePaidTotals))
+  const remaining = aggregateCurrencyBuckets(invoiceEntries(getInvoiceRemainingTotals))
   const allPayments = linkedInvoices
     .flatMap((record) => record.payments.map((payment) => ({
       ...payment,
       invoiceNumber: record.rootInvoiceNumber || record.invoiceNumber,
+      invoiceSecondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+      invoiceSecondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
     })))
   .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''))
 
@@ -1099,9 +1245,9 @@ function renderCustomerAccountStatement(customer: Customer) {
         </div>
         ${customer.notes ? `<p class="account-statement-notes">${escapeHtml(customer.notes)}</p>` : ''}
         <div class="account-statement-summary">
-          <div><span>إجمالي الفواتير</span><strong>${formatUsdAmount(total)}</strong></div>
-          <div class="is-paid"><span>إجمالي المسدد</span><strong>${formatUsdAmount(paid)}</strong></div>
-          <div class="${remaining <= 0.00001 ? 'is-clear' : 'is-due'}"><span>الرصيد المتبقي</span><strong>${formatUsdAmount(remaining)}</strong></div>
+          <div><span>إجمالي الفواتير</span><strong>${escapeHtml(formatCurrencyBuckets(total))}</strong></div>
+          <div class="is-paid"><span>المسدد من أرصدة الفواتير</span><strong>${escapeHtml(formatCurrencyBuckets(paid))}</strong></div>
+          <div class="${currencyBucketsHaveAmount(remaining) ? 'is-due' : 'is-clear'}"><span>الرصيد المتبقي</span><strong>${escapeHtml(formatCurrencyBuckets(remaining))}</strong></div>
         </div>
 
         <section class="account-statement-section">
@@ -1115,7 +1261,11 @@ function renderCustomerAccountStatement(customer: Customer) {
                 <article class="account-payment-item">
                   <span class="account-payment-dot" aria-hidden="true"></span>
                   <div class="account-payment-main">
-                    <strong>${paymentIndex + 1}. ${money(payment.amount)} $</strong>
+                    <strong>${paymentIndex + 1}. ${escapeHtml(formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment))}</strong>
+                    ${payment.currencyCode !== payment.allocationCurrencyCode
+                      ? `<small>خُصم من رصيد الفاتورة: ${escapeHtml(formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, payment.invoiceSecondaryCurrencyName, payment.invoiceSecondaryCurrencySymbol))}</small>`
+                      : ''}
+                    ${formatSavedExchangeRate(payment) ? `<small>سعر الصرف المسجل: ${escapeHtml(formatSavedExchangeRate(payment)!)}</small>` : ''}
                     ${payment.note ? `<p>${escapeHtml(payment.note)}</p>` : ''}
                   </div>
                   <div class="account-payment-meta">
@@ -1136,20 +1286,30 @@ function renderCustomerAccountStatement(customer: Customer) {
           ${linkedInvoices.length ? `
             <div class="account-invoices-list">
               ${linkedInvoices.map((record) => {
-                const net = getInvoiceNetTotal(record)
-                const invoicePaid = getInvoicePaidTotal(record)
-                const invoiceRemaining = getInvoiceRemainingTotal(record)
+                const net = getInvoiceNetTotals(record)
+                const invoicePaid = getInvoicePaidTotals(record)
+                const invoiceRemaining = getInvoiceRemainingTotals(record)
                 const status = getInvoicePaymentStatus(record)
+                const issueExchangeRate = formatExchangeRate(
+                  record.exchangeRateAtIssue,
+                  record.secondaryCurrencyNameAtIssue,
+                  record.secondaryCurrencySymbolAtIssue,
+                )
+                const currencyOptions = {
+                  secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+                  secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+                }
                 return `
                   <article class="account-invoice-card">
                     <div class="account-invoice-head">
                       <strong>فاتورة رقم ${escapeHtml(record.rootInvoiceNumber || record.invoiceNumber)}${record.workshopName?.trim() ? ` | ورشة ${escapeHtml(record.workshopName.trim())}` : ''}</strong>
                       <span class="invoice-status-badge is-${status.key}">${escapeHtml(status.label)}</span>
                     </div>
+                    ${issueExchangeRate ? `<small class="account-invoice-rate">سعر الصرف عند الإصدار: ${escapeHtml(issueExchangeRate)}</small>` : ''}
                     <div class="account-invoice-financials">
-                      <div><span>الإجمالي</span><strong>${formatUsdAmount(net)}</strong></div>
-                      <div><span>المسدد</span><strong>${formatUsdAmount(invoicePaid)}</strong></div>
-                      <div><span>الباقي</span><strong>${formatUsdAmount(invoiceRemaining)}</strong></div>
+                      <div><span>الإجمالي</span><strong>${escapeHtml(formatCurrencyAmounts(net, currencyOptions))}</strong></div>
+                      <div><span>المسدد من الرصيد</span><strong>${escapeHtml(formatCurrencyAmounts(invoicePaid, currencyOptions))}</strong></div>
+                      <div><span>الباقي</span><strong>${escapeHtml(formatCurrencyAmounts(invoiceRemaining, currencyOptions))}</strong></div>
                     </div>
                     ${record.payments.length ? `
                       <div class="account-invoice-payments">
@@ -1157,7 +1317,9 @@ function renderCustomerAccountStatement(customer: Customer) {
                           (a.date || '').localeCompare(b.date || '')
                           || (a.createdAt || '').localeCompare(b.createdAt || '')
                         ).map((payment, paymentIndex) => `
-                          <span><b>${paymentIndex + 1}. ${money(payment.amount)} $</b> — ${escapeHtml(payment.date || 'بدون تاريخ')}${payment.note ? ` — ${escapeHtml(payment.note)}` : ''}</span>
+                          <span><b>${paymentIndex + 1}. ${escapeHtml(formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment))}</b>${payment.currencyCode !== payment.allocationCurrencyCode
+                            ? ` · المخصوم من الرصيد ${escapeHtml(formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, record.secondaryCurrencyNameAtIssue, record.secondaryCurrencySymbolAtIssue))}`
+                            : ''} — ${escapeHtml(payment.date || 'بدون تاريخ')}${formatSavedExchangeRate(payment) ? ` · ${escapeHtml(formatSavedExchangeRate(payment)!)}` : ''}${payment.note ? ` — ${escapeHtml(payment.note)}` : ''}</span>
                         `).join('')}
                       </div>
                     ` : '<span class="account-invoice-no-payments">لا توجد دفعات على هذه الفاتورة</span>'}
@@ -1186,6 +1348,54 @@ function renderCustomerAccountStatement(customer: Customer) {
 
 function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement, customer: Customer) {
   const linkedInvoices = getCustomerInvoiceRecords(customer)
+  const canExportInCurrency = (targetCurrency: CurrencyCode) => linkedInvoices.every((record) => {
+    const hasUnconvertibleInvoiceLines = record.rows.some((row) => {
+      if (row.currencyCode === 'SECONDARY'
+        && (!record.secondaryCurrencyNameAtIssue || !record.secondaryCurrencySymbolAtIssue)) return true
+      if (row.currencyCode === 'SECONDARY' && targetCurrency === 'SECONDARY') {
+        return record.secondaryCurrencyNameAtIssue !== settings.secondaryCurrencyName
+          || record.secondaryCurrencySymbolAtIssue !== settings.secondaryCurrencySymbol
+      }
+      return convertCurrencyAmount(row.total, row.currencyCode, targetCurrency, record.exchangeRateAtIssue) === null
+    })
+    if (hasUnconvertibleInvoiceLines) return false
+    return record.payments.every((payment) => {
+      if (payment.allocationCurrencyCode === 'SECONDARY'
+        && (!record.secondaryCurrencyNameAtIssue || !record.secondaryCurrencySymbolAtIssue)) return false
+      if (payment.currencyCode === 'SECONDARY'
+        && (!payment.secondaryCurrencyNameAtPayment || !payment.secondaryCurrencySymbolAtPayment)) return false
+      if (targetCurrency === 'SECONDARY'
+        && payment.exchangeRateAtPayment !== null
+        && (
+          payment.secondaryCurrencyNameAtPayment !== settings.secondaryCurrencyName
+          || payment.secondaryCurrencySymbolAtPayment !== settings.secondaryCurrencySymbol
+        )) return false
+      if (convertCurrencyAmount(
+        payment.allocatedAmount,
+        payment.allocationCurrencyCode,
+        targetCurrency,
+        payment.exchangeRateAtPayment,
+      ) === null) return false
+      if (payment.currencyCode === targetCurrency) {
+        return targetCurrency !== 'SECONDARY'
+          || (
+            payment.secondaryCurrencyNameAtPayment === settings.secondaryCurrencyName
+            && payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
+          )
+      }
+      if (payment.exchangeRateAtPayment === null) return false
+      return targetCurrency !== 'SECONDARY'
+        || payment.currencyCode === 'USD'
+        || (
+          payment.secondaryCurrencyNameAtPayment === settings.secondaryCurrencyName
+          && payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
+        )
+    })
+  })
+  const canExportUsd = canExportInCurrency('USD')
+  const canExportSecondary = settings.secondaryCurrencyEnabled
+    && isSecondaryCurrencyConfigured()
+    && canExportInCurrency('SECONDARY')
   const confirmBackdrop = modal(`
     <div class="account-export-confirmation">
       <div class="account-export-confirmation-body">
@@ -1193,6 +1403,17 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
         <p class="eyebrow">تأكيد تصدير الكشف</p>
         <h2>بيانات صورة كشف الحساب</h2>
         <p class="account-export-confirmation-copy">راجع اسم الورشة لكل فاتورة، وأضف ملاحظة اختيارية تظهر في أسفل الصورة.</p>
+        <label class="account-export-currency">
+          عملة إصدار الكشف
+          <select id="account-export-currency">
+            <option value="native">عرض كل عملية بعملتها الأصلية</option>
+            <option value="USD" ${canExportUsd ? '' : 'disabled'}>تحويل إلى الدولار${canExportUsd ? '' : ' — يتعذر تحويل بعض السجلات لغياب سعر تاريخي'}</option>
+            ${settings.secondaryCurrencyEnabled && isSecondaryCurrencyConfigured()
+              ? `<option value="SECONDARY" ${canExportSecondary ? '' : 'disabled'}>تحويل إلى ${escapeHtml(invoiceCurrencyLabel('SECONDARY'))}${canExportSecondary ? '' : ' — يتعذر تحويل بعض السجلات لغياب سعر تاريخي'}</option>`
+              : ''}
+          </select>
+          <small>التحويل يستخدم أسعار الصرف المحفوظة بتاريخ الفاتورة أو الدفعة، ولا يستخدم سعر اليوم.</small>
+        </label>
         <div class="account-export-workshops">
           ${linkedInvoices.length ? linkedInvoices.map((record) => `
             <label>
@@ -1237,7 +1458,11 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
       workshopNames[input.dataset.accountWorkshop || ''] = input.value.trim()
     })
     const note = confirmBackdrop.querySelector<HTMLTextAreaElement>('#account-export-note')?.value.trim() || ''
-    return { workshopNames, note }
+    const selectedCurrency = confirmBackdrop.querySelector<HTMLSelectElement>('#account-export-currency')?.value || 'native'
+    const reportCurrency: 'native' | CurrencyCode = selectedCurrency === 'USD' || selectedCurrency === 'SECONDARY'
+      ? selectedCurrency
+      : 'native'
+    return { workshopNames, note, reportCurrency }
   }
 
   const closeConfirmation = () => {
@@ -1267,12 +1492,13 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
 
   const renderPreview = async (scrollIntoView = false) => {
     const revision = ++previewRevision
-    const { workshopNames, note } = collectExportOptions()
+    const { workshopNames, note, reportCurrency } = collectExportOptions()
     const result = await exportCustomerAccountStatementA4(
       previewButton,
       customer,
       workshopNames,
       note,
+      reportCurrency,
       true,
       1,
     )
@@ -1310,6 +1536,7 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
     input.addEventListener('input', schedulePreviewUpdate)
   })
   confirmBackdrop.querySelector<HTMLTextAreaElement>('#account-export-note')?.addEventListener('input', schedulePreviewUpdate)
+  confirmBackdrop.querySelector<HTMLSelectElement>('#account-export-currency')?.addEventListener('change', schedulePreviewUpdate)
   confirmBackdrop.querySelector<HTMLButtonElement>('#confirm-account-export')!.addEventListener('click', async (event) => {
     previewRevision += 1
     if (previewUpdateTimer !== undefined) {
@@ -1317,12 +1544,8 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
       previewUpdateTimer = undefined
     }
     const button = event.currentTarget as HTMLButtonElement
-    const workshopNames: Record<string, string> = {}
-    confirmBackdrop.querySelectorAll<HTMLInputElement>('[data-account-workshop]').forEach((input) => {
-      workshopNames[input.dataset.accountWorkshop || ''] = input.value.trim()
-    })
-    const note = confirmBackdrop.querySelector<HTMLTextAreaElement>('#account-export-note')?.value.trim() || ''
-    const exported = await exportCustomerAccountStatementA4(button, customer, workshopNames, note)
+    const { workshopNames, note, reportCurrency } = collectExportOptions()
+    const exported = await exportCustomerAccountStatementA4(button, customer, workshopNames, note, reportCurrency)
     if (exported) confirmBackdrop.remove()
   })
 }
@@ -1332,6 +1555,7 @@ async function exportCustomerAccountStatementA4(
   customer: Customer,
   workshopNames: Record<string, string>,
   exportNote: string,
+  reportCurrency: 'native' | CurrencyCode = 'native',
   previewOnly = false,
   imageScale: ImageExportScale = highQualityImageScale,
 ): Promise<boolean | HTMLCanvasElement[]> {
@@ -1339,15 +1563,101 @@ async function exportCustomerAccountStatementA4(
   try {
     void exportCustomerAccountStatement
     const linkedInvoices = getCustomerInvoiceRecords(customer)
-    const total = linkedInvoices.reduce((sum, record) => sum + getInvoiceNetTotal(record), 0)
-    const paid = linkedInvoices.reduce((sum, record) => sum + getInvoicePaidTotal(record), 0)
-    const remaining = linkedInvoices.reduce((sum, record) => sum + getInvoiceRemainingTotal(record), 0)
-    const allPayments = linkedInvoices.flatMap((record) =>
-      record.payments.map((payment) => ({
+    const convertAmounts = (amounts: CurrencyAmounts, rate: number | null, currency: CurrencyCode) => {
+      let total = 0
+      for (const sourceCurrency of ['USD', 'SECONDARY'] as const) {
+        const amount = amounts[sourceCurrency] || 0
+        if (amount <= 0.00001) continue
+        const converted = convertCurrencyAmount(amount, sourceCurrency, currency, rate)
+        if (converted === null) return null
+        total += converted
+      }
+      return Number(total.toFixed(2))
+    }
+    const convertPayment = (payment: InvoicePayment, currency: CurrencyCode) =>
+      convertCurrencyAmount(payment.amount, payment.currencyCode, currency, payment.exchangeRateAtPayment)
+    const getStatementAmounts = (records: InvoiceRecord[], getAmounts: (record: InvoiceRecord) => CurrencyAmounts) =>
+      aggregateCurrencyBuckets(records.map((record) => ({
+        amounts: getAmounts(record),
+        secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+        secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+      })))
+    const invoiceTotalsBuckets = getStatementAmounts(linkedInvoices, getInvoiceNetTotals)
+    const paidBuckets = getStatementAmounts(linkedInvoices, getInvoicePaidTotals)
+    const remainingBuckets = getStatementAmounts(linkedInvoices, getInvoiceRemainingTotals)
+    const reportSummary = reportCurrency === 'native' ? null : (() => {
+      let invoiceTotal = 0
+      let paymentTotal = 0
+      let balanceTotal = 0
+      for (const record of linkedInvoices) {
+        const convertedTotal = convertAmounts(getInvoiceNetTotals(record), record.exchangeRateAtIssue, reportCurrency)
+        const convertedBalance = convertAmounts(getInvoiceRemainingTotals(record), record.exchangeRateAtIssue, reportCurrency)
+        if (convertedTotal === null || convertedBalance === null) return null
+        invoiceTotal += convertedTotal
+        balanceTotal += convertedBalance
+        for (const payment of record.payments) {
+          const convertedPayment = convertPayment(payment, reportCurrency)
+          if (convertedPayment === null) return null
+          paymentTotal += convertedPayment
+        }
+      }
+      return {
+        total: Number(invoiceTotal.toFixed(2)),
+        paid: Number(paymentTotal.toFixed(2)),
+        remaining: Number(balanceTotal.toFixed(2)),
+      }
+    })()
+    if (reportCurrency !== 'native' && reportSummary === null) {
+      throw new Error('Some transactions do not have a saved exchange rate for this report currency.')
+    }
+    const buildStatementPayment = (record: InvoiceRecord, payment: InvoicePayment) => {
+      const originalAmount = reportCurrency === 'native' || payment.currencyCode === reportCurrency
+        ? ''
+        : formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment)
+      const allocationReportAmount = reportCurrency === 'native'
+        ? payment.allocatedAmount
+        : convertCurrencyAmount(
+          payment.allocatedAmount,
+          payment.allocationCurrencyCode,
+          reportCurrency,
+          payment.exchangeRateAtPayment,
+        )
+      const allocationDetail = payment.currencyCode !== payment.allocationCurrencyCode
+        ? `خُصم من الرصيد: ${allocationReportAmount === null
+          ? formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, record.secondaryCurrencyNameAtIssue, record.secondaryCurrencySymbolAtIssue)
+          : formatCurrencyAmount(
+            allocationReportAmount,
+            reportCurrency === 'native' ? payment.allocationCurrencyCode : reportCurrency,
+            reportCurrency === 'native' ? record.secondaryCurrencyNameAtIssue : settings.secondaryCurrencyName,
+            reportCurrency === 'native' ? record.secondaryCurrencySymbolAtIssue : settings.secondaryCurrencySymbol,
+          )}`
+        : ''
+      return {
         ...payment,
         invoiceNumber: record.rootInvoiceNumber || record.invoiceNumber,
         workshopName: workshopNames[record.id]?.trim() || record.workshopName?.trim() || '',
-      })),
+        invoiceSecondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+        invoiceSecondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+        displayAmount: reportCurrency === 'native' ? payment.amount : convertPayment(payment, reportCurrency) || 0,
+        displayCurrencyCode: reportCurrency === 'native' ? payment.currencyCode : reportCurrency,
+        displayCurrencyName: reportCurrency === 'native'
+          ? payment.secondaryCurrencyNameAtPayment
+          : reportCurrency === 'SECONDARY' ? settings.secondaryCurrencyName : '',
+        displayCurrencySymbol: reportCurrency === 'native'
+          ? payment.secondaryCurrencySymbolAtPayment
+          : reportCurrency === 'SECONDARY' ? settings.secondaryCurrencySymbol : '',
+        originalAmount,
+        displayDetail: [
+          originalAmount ? `الأصل: ${originalAmount}` : '',
+          allocationDetail,
+          reportCurrency !== 'native' || payment.currencyCode !== payment.allocationCurrencyCode
+            ? formatSavedExchangeRate(payment) || ''
+            : '',
+        ].filter(Boolean).join(' · '),
+      }
+    }
+    const allPayments = linkedInvoices.flatMap((record) =>
+      record.payments.map((payment) => buildStatementPayment(record, payment)),
     ).sort((a, b) =>
       (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''),
     )
@@ -1437,7 +1747,18 @@ async function exportCustomerAccountStatementA4(
 
     const drawPaymentGrid = (
       context: CanvasRenderingContext2D,
-      payments: Array<InvoicePayment & { invoiceNumber?: string; workshopName?: string }>,
+      payments: Array<InvoicePayment & {
+        invoiceNumber?: string
+        workshopName?: string
+        displayAmount: number
+        displayCurrencyCode: CurrencyCode
+        displayCurrencyName: string
+        displayCurrencySymbol: string
+        originalAmount: string
+        displayDetail: string
+        invoiceSecondaryCurrencyName: string
+        invoiceSecondaryCurrencySymbol: string
+      }>,
       startNumber: number,
       boxX: number,
       boxY: number,
@@ -1478,18 +1799,28 @@ async function exportCustomerAccountStatementA4(
 
         context.textAlign = 'center'
         context.fillStyle = ink
-        context.font = '800 12px Cairo, sans-serif'
-        context.fillText(formatUsdAmount(payment.amount), cellX + (cellWidth - 24) / 2, cellY + 18)
+        const detail = payment.displayDetail
+        context.font = detail ? '800 10px Cairo, sans-serif' : '800 12px Cairo, sans-serif'
+        context.fillText(
+          formatCurrencyAmount(payment.displayAmount, payment.displayCurrencyCode, payment.displayCurrencyName, payment.displayCurrencySymbol),
+          cellX + (cellWidth - 24) / 2,
+          cellY + (detail ? 15 : 18),
+          cellWidth - 12,
+        )
         context.fillStyle = muted
+        context.font = '700 8px Cairo, sans-serif'
+        if (detail) {
+          context.fillText(detail, cellX + (cellWidth - 24) / 2, cellY + 27, cellWidth - 28)
+        }
         context.font = '700 9px Cairo, sans-serif'
-        context.fillText(payment.date || 'بدون تاريخ', cellX + (cellWidth - 24) / 2, cellY + 32)
+        context.fillText(payment.date || 'بدون تاريخ', cellX + (cellWidth - 24) / 2, cellY + (detail ? 40 : 32))
         if (payment.invoiceNumber) {
           const invoiceLabel = payment.workshopName
             ? `فاتورة ${payment.invoiceNumber} | ورشة ${payment.workshopName}`
             : `فاتورة ${payment.invoiceNumber}`
-          context.fillText(invoiceLabel, cellX + (cellWidth - 24) / 2, cellY + 46)
+          context.fillText(invoiceLabel, cellX + (cellWidth - 24) / 2, cellY + (detail ? 51 : 46), cellWidth - 28)
         } else if (payment.note) {
-          context.fillText(payment.note, cellX + (cellWidth - 24) / 2, cellY + 46)
+          context.fillText(payment.note, cellX + (cellWidth - 24) / 2, cellY + (detail ? 51 : 46), cellWidth - 28)
         }
       })
       return boxY + boxHeight
@@ -1507,11 +1838,18 @@ async function exportCustomerAccountStatementA4(
     if (contact) first.context.fillText(contact, 1043, 154)
     if (customer.notes) first.context.fillText(customer.notes, 1043, 178)
 
-    const summary = [
-      { label: 'إجمالي الفواتير', value: total, color: teal, background: '#edf8f6' },
-      { label: 'إجمالي المسدد', value: paid, color: '#166534', background: '#f0faf3' },
-      { label: 'الرصيد المتبقي', value: remaining, color: remaining <= 0.00001 ? '#166534' : '#92400e', background: remaining <= 0.00001 ? '#f0faf3' : '#fff8ed' },
-    ]
+    const targetReportCurrency: CurrencyCode = reportCurrency === 'native' ? 'USD' : reportCurrency
+    const summary = reportSummary
+      ? [
+        { label: 'إجمالي الفواتير · سعر الإصدار', value: formatCurrencyAmount(reportSummary.total, targetReportCurrency), color: teal, background: '#edf8f6' },
+        { label: 'الدفعات · سعر تاريخ القبض', value: formatCurrencyAmount(reportSummary.paid, targetReportCurrency), color: '#166534', background: '#f0faf3' },
+        { label: 'الرصيد · سعر الإصدار', value: formatCurrencyAmount(reportSummary.remaining, targetReportCurrency), color: reportSummary.remaining <= 0.00001 ? '#166534' : '#92400e', background: reportSummary.remaining <= 0.00001 ? '#f0faf3' : '#fff8ed' },
+      ]
+      : [
+        { label: 'إجمالي الفواتير', value: formatCurrencyBuckets(invoiceTotalsBuckets), color: teal, background: '#edf8f6' },
+        { label: 'المسدد من أرصدة الفواتير', value: formatCurrencyBuckets(paidBuckets), color: '#166534', background: '#f0faf3' },
+        { label: 'الرصيد المتبقي', value: formatCurrencyBuckets(remainingBuckets), color: currencyBucketsHaveAmount(remainingBuckets) ? '#92400e' : '#166534', background: currencyBucketsHaveAmount(remainingBuckets) ? '#fff8ed' : '#f0faf3' },
+      ]
     summary.forEach((item, index) => {
       const cardWidth = 300
       const cardX = 1043 - cardWidth - index * 330
@@ -1523,12 +1861,28 @@ async function exportCustomerAccountStatementA4(
       first.context.stroke()
       first.context.textAlign = 'center'
       first.context.fillStyle = muted
-      first.context.font = '700 14px Cairo, sans-serif'
+      first.context.font = '700 12px Cairo, sans-serif'
       first.context.fillText(item.label, cardX + cardWidth / 2, 242)
       first.context.fillStyle = item.color
-      first.context.font = '800 23px Cairo, sans-serif'
-      first.context.fillText(formatUsdAmount(item.value), cardX + cardWidth / 2, 276)
+      let amountFontSize = 17
+      do {
+        first.context.font = `800 ${amountFontSize}px Cairo, sans-serif`
+        if (first.context.measureText(item.value).width <= cardWidth - 18 || amountFontSize === 10) break
+        amountFontSize -= 1
+      } while (true)
+      first.context.fillText(item.value, cardX + cardWidth / 2, 276, cardWidth - 18)
     })
+    if (reportSummary) {
+      first.context.textAlign = 'center'
+      first.context.fillStyle = muted
+      first.context.font = '600 10px Cairo, sans-serif'
+      first.context.fillText(
+        'المكافئات محوّلة بسعر الصرف المحفوظ لكل عملية، والرصيد المتبقي محسوب على سعر إصدار الفاتورة.',
+        561,
+        314,
+        960,
+      )
+    }
 
     first.context.textAlign = 'right'
     first.context.fillStyle = ink
@@ -1568,9 +1922,21 @@ async function exportCustomerAccountStatementA4(
     let activeContext = ctx
     invoiceY = paymentGridEnd + 78
 
+    const formatInvoiceAmountsForReport = (record: InvoiceRecord, amounts: CurrencyAmounts) => {
+      if (reportCurrency === 'native') {
+        return formatCurrencyAmounts(amounts, {
+          secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+          secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+        })
+      }
+      const converted = convertAmounts(amounts, record.exchangeRateAtIssue, reportCurrency)
+      return converted === null ? '—' : formatCurrencyAmount(converted, reportCurrency)
+    }
+
     linkedInvoices.forEach((record) => {
       const sortedPayments = [...record.payments].sort((a, b) =>
-        (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''))
+        (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || '')
+      ).map((payment) => buildStatementPayment(record, payment))
       const rows = Math.ceil(sortedPayments.length / 5)
       const paymentsHeight = sortedPayments.length ? 36 + rows * 58 + Math.max(0, rows - 1) * 12 : 56
       const cardHeight = 184 + paymentsHeight
@@ -1598,6 +1964,17 @@ async function exportCustomerAccountStatementA4(
       activeContext.fillStyle = ink
       activeContext.font = '800 17px Cairo, sans-serif'
       activeContext.fillText(`فاتورة رقم ${record.rootInvoiceNumber || record.invoiceNumber}${workshop ? ` | ورشة ${workshop}` : ''}`, 1012, invoiceY + 32)
+      const issueExchangeRate = formatExchangeRate(
+        record.exchangeRateAtIssue,
+        record.secondaryCurrencyNameAtIssue,
+        record.secondaryCurrencySymbolAtIssue,
+      )
+      if (issueExchangeRate) {
+        activeContext.textAlign = 'right'
+        activeContext.fillStyle = muted
+        activeContext.font = '600 9px Cairo, sans-serif'
+        activeContext.fillText(`سعر الصرف عند الإصدار: ${issueExchangeRate}`, 1012, invoiceY + 59)
+      }
 
       const status = getInvoicePaymentStatus(record)
       const statusStyle = status.key === 'paid'
@@ -1612,16 +1989,36 @@ async function exportCustomerAccountStatementA4(
       const paymentCountCenterX = statusCenterX + statusWidth / 2 + 12 + paymentCountWidth / 2
       drawLegend(activeContext, paymentCountLabel, paymentCountCenterX, invoiceY + 32, '#eef9f7', '#9ecdc8', teal)
 
-      const invoiceRemaining = getInvoiceRemainingTotal(record)
+      const invoiceRemaining = getInvoiceRemainingTotals(record)
+      const invoiceNet = getInvoiceNetTotals(record)
+      const invoicePaid = reportCurrency === 'native'
+        ? getInvoicePaidTotals(record)
+        : { [reportCurrency]: record.payments.reduce((sum, payment) => sum + (convertPayment(payment, reportCurrency) || 0), 0) }
+      const invoiceValues = reportCurrency === 'native'
+        ? [
+          formatInvoiceAmountsForReport(record, invoiceNet),
+          formatInvoiceAmountsForReport(record, invoicePaid),
+          formatInvoiceAmountsForReport(record, invoiceRemaining),
+        ]
+        : [
+          formatInvoiceAmountsForReport(record, invoiceNet),
+          formatCurrencyAmount(invoicePaid[reportCurrency] || 0, reportCurrency),
+          formatInvoiceAmountsForReport(record, invoiceRemaining),
+        ]
+      const hasInvoiceBalance = currencyBucketsHaveAmount(aggregateCurrencyBuckets([{
+        amounts: invoiceRemaining,
+        secondaryCurrencyName: record.secondaryCurrencyNameAtIssue,
+        secondaryCurrencySymbol: record.secondaryCurrencySymbolAtIssue,
+      }]))
       const invoiceSummary = [
-        { label: 'الإجمالي', value: getInvoiceNetTotal(record), color: teal, background: '#edf8f6', border: '#b9dcd7' },
-        { label: 'المسدد', value: getInvoicePaidTotal(record), color: '#166534', background: '#f0faf3', border: '#bfe4c9' },
+        { label: 'الإجمالي', value: invoiceValues[0], color: teal, background: '#edf8f6', border: '#b9dcd7' },
+        { label: reportCurrency === 'native' ? 'المسدد من الرصيد' : 'الدفعات · سعر تاريخ القبض', value: invoiceValues[1], color: '#166534', background: '#f0faf3', border: '#bfe4c9' },
         {
           label: 'الباقي',
-          value: invoiceRemaining,
-          color: invoiceRemaining <= 0.00001 ? '#166534' : '#92400e',
-          background: invoiceRemaining <= 0.00001 ? '#f0faf3' : '#fff8ed',
-          border: invoiceRemaining <= 0.00001 ? '#bfe4c9' : '#efd39c',
+          value: invoiceValues[2],
+          color: hasInvoiceBalance ? '#92400e' : '#166534',
+          background: hasInvoiceBalance ? '#fff8ed' : '#f0faf3',
+          border: hasInvoiceBalance ? '#efd39c' : '#bfe4c9',
         },
       ]
       invoiceSummary.forEach((item, index) => {
@@ -1639,8 +2036,13 @@ async function exportCustomerAccountStatementA4(
         activeContext.font = '700 11px Cairo, sans-serif'
         activeContext.fillText(item.label, cardX + cardWidth / 2, invoiceY + 110)
         activeContext.fillStyle = item.color
-        activeContext.font = '800 15px Cairo, sans-serif'
-        activeContext.fillText(formatUsdAmount(item.value), cardX + cardWidth / 2, invoiceY + 130)
+        let valueFontSize = 13
+        do {
+          activeContext.font = `800 ${valueFontSize}px Cairo, sans-serif`
+          if (activeContext.measureText(item.value).width <= cardWidth - 12 || valueFontSize === 8) break
+          valueFontSize -= 1
+        } while (true)
+        activeContext.fillText(item.value, cardX + cardWidth / 2, invoiceY + 130, cardWidth - 12)
       })
 
       if (sortedPayments.length) {
@@ -1711,6 +2113,9 @@ async function exportCustomerAccountStatement(
       .flatMap((record) => record.payments.map((payment) => ({
         ...payment,
         invoiceNumber: record.rootInvoiceNumber || record.invoiceNumber,
+        exchangeRateAtIssue: record.exchangeRateAtIssue,
+        secondaryCurrencyNameAtIssue: record.secondaryCurrencyNameAtIssue,
+        secondaryCurrencySymbolAtIssue: record.secondaryCurrencySymbolAtIssue,
       })))
       .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''))
 
@@ -1827,6 +2232,19 @@ async function exportCustomerAccountStatement(
       context.fillStyle = item.color
       context.font = '800 30px Cairo, sans-serif'
       context.fillText(formatUsdAmount(item.value), cardX + cardWidth / 2, y + 88)
+      const currentEquivalent = settings.showDualCurrencyDocuments && isSecondaryCurrencyConfigured()
+        ? formatSecondaryCurrencyAtRate(
+          item.value,
+          settings.exchangeRate,
+          settings.secondaryCurrencyName,
+          settings.secondaryCurrencySymbol,
+        )
+        : null
+      if (currentEquivalent) {
+        context.fillStyle = muted
+        context.font = '600 11px Cairo, sans-serif'
+        context.fillText(`≈ ${currentEquivalent} · بالسعر الحالي`, cardX + cardWidth / 2, y + 108, cardWidth - 20)
+      }
     })
 
     y = 390
@@ -1837,7 +2255,12 @@ async function exportCustomerAccountStatement(
     y += 44
 
     const drawPaymentRow = (
-      payment: InvoicePayment & { invoiceNumber?: string },
+      payment: InvoicePayment & {
+        invoiceNumber?: string
+        exchangeRateAtIssue?: number | null
+        secondaryCurrencyNameAtIssue?: string
+        secondaryCurrencySymbolAtIssue?: string
+      },
       number: number,
       x: number,
       rowY: number,
@@ -1865,10 +2288,23 @@ async function exportCustomerAccountStatement(
       context.fillStyle = ink
       context.font = compact ? '800 16px Cairo, sans-serif' : '800 13px Cairo, sans-serif'
       context.fillText(formatUsdAmount(payment.amount), itemX + itemWidth - 52, rowY + 19)
+      const equivalent = settings.showDualCurrencyDocuments
+        ? formatSecondaryCurrencyAtRate(
+          payment.amount,
+          payment.exchangeRateAtIssue,
+          payment.secondaryCurrencyNameAtIssue,
+          payment.secondaryCurrencySymbolAtIssue,
+        )
+        : null
+      if (equivalent) {
+        context.fillStyle = muted
+        context.font = compact ? '600 9px Cairo, sans-serif' : '600 8px Cairo, sans-serif'
+        context.fillText(`≈ ${equivalent}`, itemX + itemWidth - 52, rowY + 32)
+      }
       context.fillStyle = muted
-      context.font = compact ? '700 13px Cairo, sans-serif' : '700 11px Cairo, sans-serif'
+      context.font = compact ? '700 12px Cairo, sans-serif' : '700 10px Cairo, sans-serif'
       const details = `${payment.invoiceNumber ? `فاتورة ${payment.invoiceNumber}  |  ` : ''}${payment.date || 'بدون تاريخ'}${payment.note ? `  |  ${payment.note}` : ''}`
-      context.fillText(details, itemX + itemWidth - 52, rowY + 40)
+      context.fillText(details, itemX + itemWidth - 52, rowY + (equivalent ? 48 : 40), itemWidth - 62)
     }
 
     if (!allPayments.length) {
@@ -1938,7 +2374,12 @@ async function exportCustomerAccountStatement(
     y += 44
 
     linkedInvoices.forEach((record) => {
-      const sortedPayments = sortPayments(record.payments)
+      const sortedPayments = sortPayments(record.payments).map((payment) => ({
+        ...payment,
+        exchangeRateAtIssue: record.exchangeRateAtIssue,
+        secondaryCurrencyNameAtIssue: record.secondaryCurrencyNameAtIssue,
+        secondaryCurrencySymbolAtIssue: record.secondaryCurrencySymbolAtIssue,
+      }))
       let paymentsHeight = 56
       if (sortedPayments.length <= 5 && sortedPayments.length > 0) {
         paymentsHeight = 76 + sortedPayments.length * 64
@@ -1981,7 +2422,7 @@ async function exportCustomerAccountStatement(
         const cardRight = 1044 - index * 260
         context.fillStyle = '#f7faf9'
         context.beginPath()
-        context.roundRect(cardRight - 224, y + 112, 224, 62, 12)
+        context.roundRect(cardRight - 224, y + 112, 224, 70, 12)
         context.fill()
         context.textAlign = 'center'
         context.fillStyle = muted
@@ -1990,6 +2431,19 @@ async function exportCustomerAccountStatement(
         context.fillStyle = ink
         context.font = '800 18px Cairo, sans-serif'
         context.fillText(formatUsdAmount(item.value), cardRight - 112, y + 158)
+        const equivalent = settings.showDualCurrencyDocuments
+          ? formatSecondaryCurrencyAtRate(
+            item.value,
+            record.exchangeRateAtIssue,
+            record.secondaryCurrencyNameAtIssue,
+            record.secondaryCurrencySymbolAtIssue,
+          )
+          : null
+        if (equivalent) {
+          context.fillStyle = muted
+          context.font = '600 8px Cairo, sans-serif'
+          context.fillText(`≈ ${equivalent}`, cardRight - 112, y + 172, 210)
+        }
       })
 
       const paymentY = y + 196
@@ -2158,10 +2612,16 @@ function renderInvoicesSection() {
         const latest = versions[versions.length - 1] || record
         const status = getInvoicePaymentStatus(latest)
         const paymentsCount = latest.payments.length
-        const paid = getInvoicePaidTotal(latest)
-        const remaining = getInvoiceRemainingTotal(latest)
-        const net = getInvoiceNetTotal(latest)
-        const hasDiscount = Boolean(latest.discount && latest.discount.amount > 0.00001)
+        const paid = getInvoicePaidTotals(latest)
+        const remaining = getInvoiceRemainingTotals(latest)
+        const net = getInvoiceNetTotals(latest)
+        const gross = getInvoiceGrossTotals(latest)
+        const discounts = getInvoiceDiscountTotals(gross, latest.discount)
+        const hasDiscount = getCurrencyAmountsTotal(discounts) > 0.00001
+        const currencyOptions = {
+          secondaryCurrencyName: latest.secondaryCurrencyNameAtIssue,
+          secondaryCurrencySymbol: latest.secondaryCurrencySymbolAtIssue,
+        }
         const customerName = latest.customerName?.trim() || 'بدون اسم زبون'
         const customerPhone = latest.customerPhone?.trim() || ''
         const customerAddress = latest.customerAddress?.trim() || ''
@@ -2214,15 +2674,15 @@ function renderInvoicesSection() {
               <section class="invoice-summary-financials" aria-label="الملخص المالي">
                 <div class="invoice-metric">
                   <span class="invoice-metric-label">الإجمالي</span>
-                  <strong class="invoice-metric-value">${money(net)} <small>$</small></strong>
+                  <strong class="invoice-metric-value">${escapeHtml(formatCurrencyAmounts(net, currencyOptions))}</strong>
                 </div>
                 <div class="invoice-metric is-paid">
                   <span class="invoice-metric-label">المسدد</span>
-                  <strong class="invoice-metric-value">${money(paid)} <small>$</small></strong>
+                  <strong class="invoice-metric-value">${escapeHtml(formatCurrencyAmounts(paid, currencyOptions))}</strong>
                 </div>
-                <div class="invoice-metric is-remaining ${remaining <= 0.00001 ? 'is-clear' : 'is-due'}">
+                <div class="invoice-metric is-remaining ${getCurrencyAmountsTotal(remaining) <= 0.00001 ? 'is-clear' : 'is-due'}">
                   <span class="invoice-metric-label">الباقي</span>
-                  <strong class="invoice-metric-value">${money(remaining)} <small>$</small></strong>
+                  <strong class="invoice-metric-value">${escapeHtml(formatCurrencyAmounts(remaining, currencyOptions))}</strong>
                 </div>
               </section>
             </button>
@@ -2230,8 +2690,8 @@ function renderInvoicesSection() {
               <footer class="invoice-summary-meta">
                 <span class="invoice-meta-chip"><span>تاريخ البدء</span><strong>${escapeHtml(startDate)}</strong></span>
                 <span class="invoice-meta-chip"><span>آخر تحديث</span><strong>${escapeHtml(lastUpdate)}</strong></span>
-                ${hasDiscount ? `<span class="invoice-meta-chip"><span>قبل الخصم</span><strong>${formatUsdAmount(latest.total)}</strong></span><span class="invoice-meta-chip"><span>الخصم</span><strong>${formatUsdAmount(latest.discount!.amount)}</strong></span>` : ''}
-                      <span class="invoice-meta-chip"><span>بعد الخصم</span><strong>${formatUsdAmount(net)}</strong></span>
+                ${hasDiscount ? `<span class="invoice-meta-chip"><span>قبل الخصم</span><strong>${escapeHtml(formatCurrencyAmounts(gross, currencyOptions))}</strong></span><span class="invoice-meta-chip"><span>الخصم</span><strong>${escapeHtml(formatCurrencyAmounts(discounts, currencyOptions))}</strong></span>` : ''}
+                      <span class="invoice-meta-chip"><span>بعد الخصم</span><strong>${escapeHtml(formatCurrencyAmounts(net, currencyOptions))}</strong></span>
                 <span class="invoice-meta-chip"><span>عدد الدفعات</span><strong>${paymentsCount}</strong></span>
               </footer>
             </div>
@@ -2547,13 +3007,45 @@ function renderCustomerEditor(existing?: Customer) {
 
 function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
   const fixedInvoiceNumber = sourceRecord.rootInvoiceNumber || sourceRecord.invoiceNumber
-  const remaining = getInvoiceRemainingTotal(sourceRecord)
+  const remaining = getInvoiceRemainingTotals(sourceRecord)
+  const availableCurrencies = (['USD', 'SECONDARY'] as const)
+    .filter((currencyCode) => (remaining[currencyCode] || 0) > 0.00001)
+  const secondaryCurrencyName = sourceRecord.secondaryCurrencyNameAtIssue || settings.secondaryCurrencyName
+  const secondaryCurrencySymbol = sourceRecord.secondaryCurrencySymbolAtIssue || settings.secondaryCurrencySymbol
+  const canReceiveSecondary = settings.secondaryCurrencyEnabled
+    && isSecondaryCurrencyConfigured()
+    && (!(remaining.SECONDARY && remaining.SECONDARY > 0.00001)
+      || (
+        sourceRecord.secondaryCurrencyNameAtIssue === settings.secondaryCurrencyName
+        && sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
+      ))
+  const canSetExchangeRate = isSecondaryCurrencyConfigured()
+    || sourceRecord.exchangeRateAtIssue !== null
+    || availableCurrencies.includes('SECONDARY')
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <p class="eyebrow">إضافة دفعة</p>
     <h2>فاتورة رقم ${escapeHtml(fixedInvoiceNumber)}</h2>
     <form id="invoice-payment-form" class="service-form" novalidate>
-      <label>مبلغ الدفعة بال$<input name="amount" type="number" min="0.01" max="${remaining}" step="0.01" inputmode="decimal" required placeholder="0.00"><small>المبلغ المتبقي الحالي: ${money(remaining)} $</small></label>
+      <label>استلام الدفع بعملة
+        <select name="currencyCode">
+          <option value="USD">الدولار ($)</option>
+          ${canReceiveSecondary ? `<option value="SECONDARY">${escapeHtml(invoiceCurrencyLabelWithSnapshot('SECONDARY', settings.secondaryCurrencyName, settings.secondaryCurrencySymbol))}</option>` : ''}
+        </select>
+      </label>
+      <label>تسوية رصيد الفاتورة بعملة
+        <select name="allocationCurrencyCode">
+          ${availableCurrencies.map((currencyCode) => `<option value="${currencyCode}">${escapeHtml(invoiceCurrencyLabelWithSnapshot(currencyCode, secondaryCurrencyName, secondaryCurrencySymbol))} · متبقي ${escapeHtml(formatCurrencyAmount(remaining[currencyCode] || 0, currencyCode, secondaryCurrencyName, secondaryCurrencySymbol))}</option>`).join('')}
+        </select>
+      </label>
+      ${canSetExchangeRate ? `<label data-payment-rate-field>سعر الصرف بتاريخ الدفعة (قيمة الدولار)
+        <input name="exchangeRate" type="number" min="0.000001" step="any" inputmode="decimal" value="${settings.exchangeRate > 0 ? escapeHtml(String(settings.exchangeRate)) : ''}">
+        <small>اختياري عند تطابق العملتين لتوثيق سعر هذا التاريخ، ومطلوب عند اختلاف عملة القبض عن عملة رصيد الفاتورة.</small>
+      </label>` : ''}
+      <label>مبلغ الدفعة
+        <input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required placeholder="0.00">
+        <small data-payment-limit></small>
+      </label>
       <label>تاريخ الدفعة<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
       <label>ملاحظة<textarea name="note" maxlength="200" rows="2" placeholder="ملاحظة اختيارية"></textarea></label>
       <p class="modal-note">سيتم تسجيل الدفعة في سجل الفاتورة دون تصدير ملف. يمكنك تصدير الفاتورة لاحقًا من زر «تصدير».</p>
@@ -2573,6 +3065,47 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
   const amountInput = form.querySelector<HTMLInputElement>('input[name="amount"]')!
   const dateInput = form.querySelector<HTMLInputElement>('input[name="date"]')!
   const noteInput = form.querySelector<HTMLTextAreaElement>('textarea[name="note"]')!
+  const receiveCurrencySelect = form.querySelector<HTMLSelectElement>('select[name="currencyCode"]')!
+  const allocationCurrencySelect = form.querySelector<HTMLSelectElement>('select[name="allocationCurrencyCode"]')!
+  const exchangeRateInput = form.querySelector<HTMLInputElement>('input[name="exchangeRate"]')
+  const exchangeRateField = form.querySelector<HTMLElement>('[data-payment-rate-field]')
+  const limitLabel = form.querySelector<HTMLElement>('[data-payment-limit]')!
+  const getRate = () => {
+    const enteredRate = Number(exchangeRateInput?.value)
+    return Number.isFinite(enteredRate) && enteredRate > 0 ? enteredRate : null
+  }
+  const updatePaymentLimit = () => {
+    const receiveCode = parseCurrencyCode(receiveCurrencySelect.value)
+    const allocationCode = parseCurrencyCode(allocationCurrencySelect.value)
+    const crossCurrency = receiveCode !== allocationCode
+    if (exchangeRateField) exchangeRateField.hidden = !canSetExchangeRate
+    if (exchangeRateInput) exchangeRateInput.required = crossCurrency
+    const rate = getRate()
+    const remainingAmount = remaining[allocationCode] || 0
+    const maxReceived = convertCurrencyAmount(
+      remainingAmount,
+      allocationCode,
+      receiveCode,
+      crossCurrency ? rate : rate,
+    )
+    if (maxReceived === null) {
+      amountInput.removeAttribute('max')
+      limitLabel.textContent = 'أدخل سعر صرف صالحًا لحساب الحد الأقصى للدفعة.'
+      return
+    }
+    amountInput.max = String(maxReceived)
+    limitLabel.textContent = `الحد الأقصى المقبول: ${formatCurrencyAmount(maxReceived, receiveCode)} · سيُخصم حتى ${formatCurrencyAmount(remainingAmount, allocationCode, secondaryCurrencyName, secondaryCurrencySymbol)} من رصيد الفاتورة.`
+  }
+  receiveCurrencySelect.addEventListener('change', updatePaymentLimit)
+  allocationCurrencySelect.addEventListener('change', updatePaymentLimit)
+  exchangeRateInput?.addEventListener('input', updatePaymentLimit)
+  dateInput.addEventListener('change', () => {
+    if (dateInput.value !== new Date().toISOString().slice(0, 10) && exchangeRateInput) {
+      exchangeRateInput.value = ''
+      updatePaymentLimit()
+    }
+  })
+  updatePaymentLimit()
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -2583,18 +3116,51 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
       error.textContent = 'أدخل مبلغ دفعة صحيحًا أكبر من صفر.'
       return
     }
-    if (remaining <= 0.00001) {
+    if (getCurrencyAmountsTotal(remaining) <= 0.00001) {
       error.textContent = 'هذه الفاتورة مسددة بالكامل ولا يمكن إضافة دفعة جديدة.'
       return
     }
-    if (amount - remaining > 0.00001) {
-      error.textContent = `لا يمكن أن تتجاوز الدفعة المبلغ المتبقي (${money(remaining)} $).`
+    const paymentCurrencyCode = parseCurrencyCode(receiveCurrencySelect.value)
+    const allocationCurrencyCode = parseCurrencyCode(allocationCurrencySelect.value)
+    const crossCurrency = paymentCurrencyCode !== allocationCurrencyCode
+    const exchangeRateAtPayment = getRate()
+    if (crossCurrency && exchangeRateAtPayment === null) {
+      error.textContent = 'أدخل سعر الصرف المتفق عليه لهذه الدفعة.'
+      return
+    }
+    const allocatedAmount = convertCurrencyAmount(
+      amount,
+      paymentCurrencyCode,
+      allocationCurrencyCode,
+      exchangeRateAtPayment,
+    )
+    const remainingAmount = remaining[allocationCurrencyCode] || 0
+    if (allocatedAmount === null || allocatedAmount - remainingAmount > 0.00001) {
+      error.textContent = `مبلغ التسوية يتجاوز الرصيد المتبقي بعملة ${invoiceCurrencyLabelWithSnapshot(allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)} (${formatCurrencyAmount(remainingAmount, allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)}).`
       return
     }
     const paymentDate = dateInput.value || new Date().toISOString().slice(0, 10)
     const note = noteInput.value.trim()
     const payments = [...sourceRecord.payments.map((payment) => ({ ...payment })), {
       amount: Number(amount.toFixed(2)),
+      currencyCode: paymentCurrencyCode,
+      exchangeRateAtPayment,
+      secondaryCurrencyNameAtPayment: paymentCurrencyCode === 'SECONDARY'
+        ? settings.secondaryCurrencyName
+        : (allocationCurrencyCode === 'SECONDARY'
+          ? secondaryCurrencyName
+          : (exchangeRateAtPayment !== null
+            ? settings.secondaryCurrencyName || sourceRecord.secondaryCurrencyNameAtIssue
+            : '')),
+      secondaryCurrencySymbolAtPayment: paymentCurrencyCode === 'SECONDARY'
+        ? settings.secondaryCurrencySymbol
+        : (allocationCurrencyCode === 'SECONDARY'
+          ? secondaryCurrencySymbol
+          : (exchangeRateAtPayment !== null
+            ? settings.secondaryCurrencySymbol || sourceRecord.secondaryCurrencySymbolAtIssue
+            : '')),
+      allocationCurrencyCode,
+      allocatedAmount,
       date: paymentDate,
       note,
       createdAt: new Date().toISOString(),
@@ -2633,14 +3199,28 @@ function renderInvoiceExportSnapshotDialog(record: InvoiceRecord) {
 async function saveInvoicePaymentsSnapshot(sourceRecord: InvoiceRecord, payments: InvoicePayment[], successMessage: string) {
   if (!currentUser) return false
   const ownerId = dataUserId
-  const netTotal = getInvoiceNetTotal(sourceRecord)
-  const paidTotal = payments.reduce((sum, payment) => sum + (Number.isFinite(payment.amount) ? payment.amount : 0), 0)
-  if (paidTotal - netTotal > 0.00001) {
-    showToast(`لا يمكن أن يتجاوز مجموع الدفعات صافي الفاتورة (${money(netTotal)} $).`)
+  const netTotals = getInvoiceNetTotals(sourceRecord)
+  const paidTotals: CurrencyAmounts = {}
+  payments.forEach((payment) => addCurrencyAmount(
+    paidTotals,
+    payment.allocationCurrencyCode || 'USD',
+    Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
+  ))
+  const overpaidCurrency = (['USD', 'SECONDARY'] as const).find((currencyCode) =>
+    (paidTotals[currencyCode] || 0) - (netTotals[currencyCode] || 0) > 0.00001,
+  )
+  if (overpaidCurrency) {
+    showToast(`لا يمكن أن يتجاوز مجموع الدفعات المخصصة لعملة ${invoiceCurrencyLabelWithSnapshot(
+      overpaidCurrency,
+      sourceRecord.secondaryCurrencyNameAtIssue,
+      sourceRecord.secondaryCurrencySymbolAtIssue,
+    )} صافي الفاتورة بهذه العملة.`)
     return false
   }
   const normalizedPayments = payments.map((payment) => ({
+    ...payment,
     amount: Number((Number.isFinite(payment.amount) ? payment.amount : 0).toFixed(2)),
+    allocatedAmount: Number((Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount).toFixed(2)),
     date: payment.date || '',
     note: (payment.note || '').trim(),
     createdAt: payment.createdAt || '',
@@ -2668,16 +3248,51 @@ function renderEditInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentInde
     return
   }
   const fixedInvoiceNumber = sourceRecord.rootInvoiceNumber || sourceRecord.invoiceNumber
-  const netTotal = getInvoiceNetTotal(sourceRecord)
-  const otherPaid = sourceRecord.payments.reduce((sum, item, index) => index === paymentIndex ? sum : sum + (Number.isFinite(item.amount) ? item.amount : 0), 0)
-  const maxAmount = Math.max(0, Number((netTotal - otherPaid).toFixed(2)))
+  const netTotal = getInvoiceNetTotals(sourceRecord)
+  const otherPaid: CurrencyAmounts = {}
+  sourceRecord.payments.forEach((item, index) => {
+    if (index === paymentIndex) return
+    addCurrencyAmount(
+      otherPaid,
+      item.allocationCurrencyCode || 'USD',
+      Number.isFinite(item.allocatedAmount) ? item.allocatedAmount : item.amount,
+    )
+  })
+  const allocationRemaining = Math.max(
+    0,
+    (netTotal[payment.allocationCurrencyCode] || 0) - (otherPaid[payment.allocationCurrencyCode] || 0),
+  )
+  const maxAmount = convertCurrencyAmount(
+    allocationRemaining,
+    payment.allocationCurrencyCode,
+    payment.currencyCode,
+    payment.exchangeRateAtPayment,
+  ) ?? payment.amount
+  const paymentCurrencyLabel = invoiceCurrencyLabelWithSnapshot(
+    payment.currencyCode,
+    payment.secondaryCurrencyNameAtPayment,
+    payment.secondaryCurrencySymbolAtPayment,
+  )
+  const allocationCurrencyLabel = invoiceCurrencyLabelWithSnapshot(
+    payment.allocationCurrencyCode,
+    sourceRecord.secondaryCurrencyNameAtIssue,
+    sourceRecord.secondaryCurrencySymbolAtIssue,
+  )
+  const canEditExchangeRate = payment.currencyCode === 'SECONDARY'
+    || payment.allocationCurrencyCode === 'SECONDARY'
+    || isSecondaryCurrencyConfigured()
+    || sourceRecord.exchangeRateAtIssue !== null
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <p class="eyebrow">تعديل دفعة</p>
     <h2>فاتورة رقم ${escapeHtml(fixedInvoiceNumber)}</h2>
     <form id="edit-invoice-payment-form" class="service-form" novalidate>
-      <label>مبلغ الدفعة بال$<input name="amount" type="number" min="0.01" max="${maxAmount}" step="0.01" inputmode="decimal" required value="${escapeHtml(String(payment.amount))}"><small>الحد الأقصى لهذه الدفعة الآن: ${money(maxAmount)} $</small></label>
-      <label>تاريخ الدفعة<input name="date" type="date" value="${escapeHtml(payment.date || '')}"></label>
+      <label>مبلغ الدفعة (${escapeHtml(paymentCurrencyLabel)})<input name="amount" type="number" min="0.01" max="${maxAmount}" step="0.01" inputmode="decimal" required value="${escapeHtml(String(payment.amount))}"><small>تُخصم هذه الدفعة من رصيد ${escapeHtml(allocationCurrencyLabel)} وفق سعرها المحفوظ (${escapeHtml(formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, sourceRecord.secondaryCurrencyNameAtIssue, sourceRecord.secondaryCurrencySymbolAtIssue))}).</small></label>
+      ${canEditExchangeRate ? `<label>سعر الصرف المحفوظ (قيمة الدولار)
+        <input name="exchangeRate" type="number" min="0.000001" step="any" inputmode="decimal" value="${payment.exchangeRateAtPayment === null ? '' : escapeHtml(String(payment.exchangeRateAtPayment))}">
+        <small>سيُعاد حساب المبلغ المخصص عند تغيير هذا السعر.</small>
+      </label>` : ''}
+      <label>تاريخ الدفعة<input name="date" type="date" value="${escapeHtml(payment.date || '')}"><small>تعديل التاريخ لا يغيّر سعر الصرف المحفوظ.</small></label>
       <label>ملاحظة<textarea name="note" maxlength="200" rows="2">${escapeHtml(payment.note || '')}</textarea></label>
       <p class="modal-error" id="edit-invoice-payment-error"></p>
       <div class="modal-actions">
@@ -2691,21 +3306,78 @@ function renderEditInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentInde
   const form = element.querySelector<HTMLFormElement>('#edit-invoice-payment-form')!
   const error = element.querySelector<HTMLElement>('#edit-invoice-payment-error')!
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  const exchangeRateInput = form.querySelector<HTMLInputElement>('input[name="exchangeRate"]')
+  const amountInput = form.querySelector<HTMLInputElement>('input[name="amount"]')!
+  const getEditedRate = () => {
+    const rate = Number(exchangeRateInput?.value)
+    return Number.isFinite(rate) && rate > 0 ? rate : null
+  }
+  const updateMaxAmount = () => {
+    const maximum = convertCurrencyAmount(
+      allocationRemaining,
+      payment.allocationCurrencyCode,
+      payment.currencyCode,
+      getEditedRate(),
+    )
+    if (maximum !== null) amountInput.max = String(maximum)
+  }
+  exchangeRateInput?.addEventListener('input', updateMaxAmount)
+  updateMaxAmount()
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
-    const amount = Number((form.querySelector<HTMLInputElement>('input[name="amount"]')!).value)
+    const amount = Number(amountInput.value)
     if (!Number.isFinite(amount) || amount <= 0) {
       error.textContent = 'أدخل مبلغ دفعة صحيحًا أكبر من صفر.'
       return
     }
-    if (amount - maxAmount > 0.00001) {
-      error.textContent = `لا يمكن أن تتجاوز هذه الدفعة ${money(maxAmount)} $ حتى لا يتجاوز مجموع الدفعات صافي الفاتورة.`
+    const exchangeRateAtPayment = getEditedRate()
+    if (payment.currencyCode !== payment.allocationCurrencyCode && exchangeRateAtPayment === null) {
+      error.textContent = 'أدخل سعر الصرف المحفوظ لهذه الدفعة.'
+      return
+    }
+    const currentMaxAmount = convertCurrencyAmount(
+      allocationRemaining,
+      payment.allocationCurrencyCode,
+      payment.currencyCode,
+      exchangeRateAtPayment,
+    ) ?? maxAmount
+    if (amount - currentMaxAmount > 0.00001) {
+      error.textContent = `لا يمكن أن تتجاوز هذه الدفعة ${formatCurrencyAmount(currentMaxAmount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment)} حتى لا يتجاوز المخصص صافي الفاتورة.`
+      return
+    }
+    const allocatedAmount = convertCurrencyAmount(
+      amount,
+      payment.currencyCode,
+      payment.allocationCurrencyCode,
+      exchangeRateAtPayment,
+    )
+    if (allocatedAmount === null || allocatedAmount - allocationRemaining > 0.00001) {
+      error.textContent = 'تعذر حساب التسوية بسعر الصرف المحفوظ لهذه الدفعة.'
       return
     }
     const date = (form.querySelector<HTMLInputElement>('input[name="date"]')!).value || ''
     const note = (form.querySelector<HTMLTextAreaElement>('textarea[name="note"]')!).value.trim()
     const payments = sourceRecord.payments.map((item, index) => index === paymentIndex
-      ? { ...item, amount: Number(amount.toFixed(2)), date, note }
+      ? {
+        ...item,
+        amount: Number(amount.toFixed(2)),
+        allocatedAmount,
+        exchangeRateAtPayment,
+        secondaryCurrencyNameAtPayment: item.secondaryCurrencyNameAtPayment
+          || (exchangeRateAtPayment !== null
+            ? (item.allocationCurrencyCode === 'SECONDARY'
+              ? sourceRecord.secondaryCurrencyNameAtIssue
+              : settings.secondaryCurrencyName)
+            : ''),
+        secondaryCurrencySymbolAtPayment: item.secondaryCurrencySymbolAtPayment
+          || (exchangeRateAtPayment !== null
+            ? (item.allocationCurrencyCode === 'SECONDARY'
+              ? sourceRecord.secondaryCurrencySymbolAtIssue
+              : settings.secondaryCurrencySymbol)
+            : ''),
+        date,
+        note,
+      }
       : { ...item })
     submit.disabled = true
     const saved = await saveInvoicePaymentsSnapshot(sourceRecord, payments, 'تم تحديث الدفعة بنجاح.')
@@ -2726,7 +3398,7 @@ function renderDeleteInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentIn
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <p class="eyebrow">حذف دفعة</p>
     <h2>تأكيد حذف الدفعة</h2>
-    <p>سيتم حذف الدفعة بمبلغ <strong>${money(payment.amount)} $</strong>${payment.date ? ` بتاريخ ${escapeHtml(payment.date)}` : ''} وتحديث المتبقي وحالة الفاتورة الأساسية.</p>
+    <p>سيتم حذف الدفعة بمبلغ <strong>${escapeHtml(formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment))}</strong>${payment.date ? ` بتاريخ ${escapeHtml(payment.date)}` : ''} وتحديث الرصيد المخصص وحالة الفاتورة.</p>
     <p class="modal-error" id="delete-invoice-payment-error"></p>
     <div class="modal-actions">
       <button class="secondary-button" id="cancel-delete-invoice-payment" type="button">إلغاء</button>
@@ -2805,10 +3477,16 @@ function renderInvoiceVersionsDialog(rootId: string) {
   const latest = versions[versions.length - 1]
   const payments = latest.payments
   const paymentEntries = payments.map((payment, index) => ({ payment, index })).reverse()
-  const paymentsTotal = getInvoicePaidTotal(latest)
-  const remaining = getInvoiceRemainingTotal(latest)
+  const paymentsTotal = getInvoicePaidTotals(latest)
+  const remaining = getInvoiceRemainingTotals(latest)
   const status = getInvoicePaymentStatus(latest)
-  const net = getInvoiceNetTotal(latest)
+  const net = getInvoiceNetTotals(latest)
+  const gross = getInvoiceGrossTotals(latest)
+  const discountTotals = getInvoiceDiscountTotals(gross, latest.discount)
+  const currencyOptions = {
+    secondaryCurrencyName: latest.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbol: latest.secondaryCurrencySymbolAtIssue,
+  }
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <h2>الفاتورة رقم ${escapeHtml(root.rootInvoiceNumber || root.invoiceNumber)}</h2>
@@ -2825,23 +3503,23 @@ function renderInvoiceVersionsDialog(rootId: string) {
           <div class="invoice-version-financials">
             <div class="invoice-financial-item">
               <span>الإجمالي</span>
-              <strong>${money(latest.total)} <small>$</small></strong>
+              <strong>${escapeHtml(formatCurrencyAmounts(gross, currencyOptions))}</strong>
             </div>
             ${latest.discount ? `<div class="invoice-financial-item">
               <span>الخصم</span>
-              <strong>${money(latest.discount.amount)} <small>$</small></strong>
+              <strong>${escapeHtml(formatCurrencyAmounts(discountTotals, currencyOptions))}</strong>
             </div>` : ''}
             <div class="invoice-financial-item">
               <span>الصافي</span>
-              <strong>${money(net)} <small>$</small></strong>
+              <strong>${escapeHtml(formatCurrencyAmounts(net, currencyOptions))}</strong>
             </div>
             <div class="invoice-financial-item">
               <span>المدفوع</span>
-              <strong>${money(paymentsTotal)} <small>$</small></strong>
+              <strong>${escapeHtml(formatCurrencyAmounts(paymentsTotal, currencyOptions))}</strong>
             </div>
             <div class="invoice-financial-item is-remaining">
               <span>المتبقي</span>
-              <strong>${money(remaining)} <small>$</small></strong>
+              <strong>${escapeHtml(formatCurrencyAmounts(remaining, currencyOptions))}</strong>
             </div>
           </div>
         </article>
@@ -2849,12 +3527,16 @@ function renderInvoiceVersionsDialog(rootId: string) {
         <div class="invoice-ledger-section">
           <div class="invoice-ledger-head">
             <strong>سجلات الدفعات <span class="invoice-payment-count" aria-label="عدد الدفعات المدفوعة">${paymentEntries.length}</span></strong>
-            <button class="secondary-button" type="button" id="invoice-add-payment-entry"${remaining <= 0.00001 ? ' disabled' : ''}>إضافة دفعة</button>
+            <button class="secondary-button" type="button" id="invoice-add-payment-entry"${getCurrencyAmountsTotal(remaining) <= 0.00001 ? ' disabled' : ''}>إضافة دفعة</button>
           </div>
           ${paymentEntries.length ? `<div class="invoice-payment-records">${paymentEntries.map(({ payment, index }) => `
             <article class="invoice-payment-record">
               <div class="invoice-payment-record-main">
-                <strong>${money(payment.amount)} $</strong>
+                <strong>${escapeHtml(formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment))}</strong>
+                ${payment.currencyCode !== payment.allocationCurrencyCode
+                  ? `<small>خُصم من الرصيد: ${escapeHtml(formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, latest.secondaryCurrencyNameAtIssue, latest.secondaryCurrencySymbolAtIssue))}</small>`
+                  : ''}
+                ${formatSavedExchangeRate(payment) ? `<small>${escapeHtml(formatSavedExchangeRate(payment)!)}</small>` : ''}
                 <span>${escapeHtml(payment.date || 'بدون تاريخ')}${payment.note ? ` — ${escapeHtml(payment.note)}` : ''}</span>
               </div>
               <div class="invoice-payment-record-actions">
@@ -2905,6 +3587,8 @@ function renderInvoiceVersionsDialog(rootId: string) {
 
 function renderServiceEditor(existing?: WorkService) {
   if (!currentUser) return
+  const secondaryCurrencyConfigured = isSecondaryCurrencyConfigured()
+  const initialCurrency = existing?.currencyCode === 'SECONDARY' ? 'SECONDARY' : 'USD'
   const defaultUnits = settings.measurementUnits.filter((unit) => unit.isDefault)
   if (!existing && !defaultUnits.length) {
     showToast('فعّل وحدة قياس واحدة على الأقل من تبويب وحدات القياس قبل إضافة خدمة.')
@@ -2929,12 +3613,45 @@ function renderServiceEditor(existing?: WorkService) {
   const moreUnitsMarkup = unitOptions.length > 2
     ? '<button type="button" class="custom-select-more" aria-expanded="false">عرض المزيد من وحدات القياس</button>'
     : ''
+  const currencyOptionsMarkup = [
+    { code: 'USD', name: 'الدولار الأمريكي', symbol: USD_CURRENCY_SYMBOL, description: 'USD' },
+    {
+      code: 'SECONDARY',
+      name: settings.secondaryCurrencyName.trim(),
+      symbol: settings.secondaryCurrencySymbol.trim(),
+      description: 'العملة الثانوية المسجلة في الإعدادات',
+    },
+  ].map((currency) => {
+    const label = `${currency.name} (${currency.symbol})`
+    return `
+      <button type="button" class="custom-select-option currency-select-option" role="option" data-value="${currency.code}" data-label="${escapeHtml(label)}" data-symbol="${escapeHtml(currency.symbol)}">
+        <span class="currency-option-symbol">${escapeHtml(currency.symbol)}</span>
+        <span class="currency-option-copy"><strong>${escapeHtml(currency.name)}</strong><small>${escapeHtml(currency.description)}</small></span>
+        <svg class="currency-option-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+      </button>`
+  }).join('')
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <p class="eyebrow">${existing ? 'تعديل الخدمة' : 'خدمة جديدة'}</p>
     <h2>${existing ? escapeHtml(existing.name) : 'إضافة خدمة'}</h2>
     <form id="service-form" class="service-form">
       <label>اسم الخدمة<input name="name" maxlength="50" required value="${existing ? escapeHtml(existing.name) : ''}" placeholder="مثال: خدمة مهنية"></label>
+      ${secondaryCurrencyConfigured ? `
+        <div class="custom-select-field currency-select-field" data-custom-select="currency" data-selected="${initialCurrency}">
+          <span class="custom-select-label-title">العملة</span>
+          <button type="button" class="custom-select-trigger currency-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="اختيار عملة السعر">
+            <span class="currency-select-current">
+              <span class="currency-select-symbol">${initialCurrency === 'USD' ? USD_CURRENCY_SYMBOL : escapeHtml(settings.secondaryCurrencySymbol)}</span>
+              <span class="currency-select-current-copy"><span class="custom-select-value"></span><small>عملة حفظ سعر الخدمة</small></span>
+            </span>
+            <svg class="custom-select-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+          <div class="custom-select-menu currency-select-menu" role="listbox" aria-label="خيارات العملة" hidden>
+            <p class="currency-select-heading">اختر العملة التي سيُحفظ بها السعر</p>
+            ${currencyOptionsMarkup}
+          </div>
+          <input type="hidden" name="currencyCode" value="${initialCurrency}">
+        </div>` : ''}
       <label>السعر<input name="price" type="number" min="0" step="0.01" inputmode="decimal" required value="${existing ? existing.price : ''}" placeholder="0.00"></label>
       <div class="custom-select-field" data-custom-select="unit" data-selected="${escapeHtml(initialUnit)}">
         <span class="custom-select-label-title">وحدة القياس</span>
@@ -2962,6 +3679,7 @@ function renderServiceEditor(existing?: WorkService) {
     const trigger = field.querySelector<HTMLButtonElement>('.custom-select-trigger')!
     const menu = field.querySelector<HTMLElement>('.custom-select-menu')!
     const valueElement = field.querySelector<HTMLElement>('.custom-select-value')!
+    const currencySymbolElement = field.querySelector<HTMLElement>('.currency-select-symbol')
     const hiddenInput = field.querySelector<HTMLInputElement>('input[type="hidden"]')!
     const options = [...field.querySelectorAll<HTMLButtonElement>('.custom-select-option')]
     const moreButton = field.querySelector<HTMLButtonElement>('.custom-select-more')
@@ -2978,6 +3696,7 @@ function renderServiceEditor(existing?: WorkService) {
     const selectValue = (option: HTMLButtonElement) => {
       hiddenInput.value = option.dataset.value || ''
       valueElement.textContent = option.dataset.label || ''
+      if (currencySymbolElement) currencySymbolElement.textContent = option.dataset.symbol || ''
       options.forEach((item) => {
         const selected = item === option
         item.classList.toggle('is-selected', selected)
@@ -3028,13 +3747,21 @@ function renderServiceEditor(existing?: WorkService) {
     const data = new FormData(form)
     const name = String(data.get('name') || '').trim()
     const price = Number(data.get('price'))
-    const currencyCode = 'USD'
+    const currencyCode = String(data.get('currencyCode') || existing?.currencyCode || 'USD')
     const unit = String(data.get('unit'))
     const description = String(data.get('description') || '').trim()
     const error = element.querySelector<HTMLElement>('#service-error')!
     if (!name) { error.textContent = 'أدخل اسم الخدمة.'; return }
     if (name.length > 50) { error.textContent = 'يجب ألا يتجاوز اسم الخدمة 50 حرفًا.'; return }
     if (!Number.isFinite(price) || price < 0) { error.textContent = 'أدخل سعرًا صحيحًا.'; return }
+    if (currencyCode !== 'USD' && currencyCode !== 'SECONDARY') {
+      error.textContent = 'اختر عملة صحيحة.'
+      return
+    }
+    if (currencyCode === 'SECONDARY' && !secondaryCurrencyConfigured && !existing) {
+      error.textContent = 'فعّل العملة الثانوية وأكمل إعدادها أولًا.'
+      return
+    }
     const selectedUnit = settings.measurementUnits.find((item) => item.id === unit)
     if ((!selectedUnit && (!existing || existing.unit !== unit))
       || (selectedUnit && !selectedUnit.isDefault && (!existing || existing.unit !== unit))) {
@@ -3640,9 +4367,19 @@ function renderCurrencySettings(content: HTMLElement, element: HTMLElement) {
     <h2>العملة</h2>
     <label class="switch-row"><span>تفعيل العملة الثانوية</span><input id="secondary-currency-enabled" type="checkbox" ${settings.secondaryCurrencyEnabled ? 'checked' : ''}><i></i></label>
     <div id="currency-fields" class="${settings.secondaryCurrencyEnabled ? '' : 'hidden'}">
-      <label>اسم العملة<input id="secondary-currency-name" type="text" maxlength="40" value="${escapeHtml(settings.secondaryCurrencyName)}" placeholder="مثال: الدينار الأردني" required></label>
-      <label>رمز العملة<input id="secondary-currency-symbol" type="text" maxlength="15" value="${escapeHtml(settings.secondaryCurrencySymbol)}" placeholder="مثال: د.أ" required></label>
-      <label>سعر الصرف<input id="exchange-rate" type="number" min="0.000001" step="0.000001" value="${settings.exchangeRate || ''}" placeholder="أدخل سعر الصرف"><small>عدد وحدات العملة الثانوية مقابل دولار أمريكي واحد.</small></label>
+      <label>اسم العملة<input id="secondary-currency-name" type="text" maxlength="40" value="${escapeHtml(settings.secondaryCurrencyName)}" placeholder="مثال: الليرة السورية" required></label>
+      <div class="currency-fields-row">
+        <label>رمز العملة<input id="secondary-currency-symbol" type="text" maxlength="15" value="${escapeHtml(settings.secondaryCurrencySymbol)}" placeholder="مثال: ل.س" required></label>
+        <label>سعر الصرف<input id="exchange-rate" type="number" min="0.000001" step="0.000001" value="${settings.exchangeRate || ''}" placeholder="أدخل سعر الصرف"></label>
+      </div>
+      <small class="currency-exchange-help">عدد وحدات العملة الثانوية مقابل دولار أمريكي واحد.</small>
+      <section class="secondary-currency-preferences" aria-labelledby="secondary-currency-preferences-title">
+        <h3 id="secondary-currency-preferences-title">تفضيلات العملة الثانوية</h3>
+        <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. تُحسب الفواتير بالدولار، وتُعرض المقابلات الثانوية كتقديرات وفق سعر الصرف الحالي أو سعر الإصدار المحفوظ للفاتورة.</p>
+        <label class="switch-row"><span>عرض المقابل بالعملة الثانوية للخدمات المسعرة بالدولار</span><input id="show-secondary-for-usd-services" type="checkbox" ${settings.showSecondaryForUsdServices ? 'checked' : ''}><i></i></label>
+        <label class="switch-row"><span>عرض المقابل بالدولار للخدمات المسعرة بالعملة الثانوية</span><input id="show-usd-for-secondary-services" type="checkbox" ${settings.showUsdForSecondaryServices ? 'checked' : ''}><i></i></label>
+        <label class="switch-row"><span>إظهار العملتين في الفواتير وكشوف الحساب وقوائم الخدمات المصدّرة</span><input id="show-dual-currency-documents" type="checkbox" ${settings.showDualCurrencyDocuments ? 'checked' : ''}><i></i></label>
+      </section>
     </div>
     <p class="modal-error" id="currency-error"></p>
     <button class="primary-button" id="save-currency">حفظ إعدادات العملة</button>`
@@ -3650,6 +4387,9 @@ function renderCurrencySettings(content: HTMLElement, element: HTMLElement) {
   const currencyName = content.querySelector<HTMLInputElement>('#secondary-currency-name')!
   const currencySymbol = content.querySelector<HTMLInputElement>('#secondary-currency-symbol')!
   const exchangeRateInput = content.querySelector<HTMLInputElement>('#exchange-rate')!
+  const showSecondaryForUsdServices = content.querySelector<HTMLInputElement>('#show-secondary-for-usd-services')!
+  const showUsdForSecondaryServices = content.querySelector<HTMLInputElement>('#show-usd-for-secondary-services')!
+  const showDualCurrencyDocuments = content.querySelector<HTMLInputElement>('#show-dual-currency-documents')!
   const error = content.querySelector<HTMLElement>('#currency-error')!
   enabled.addEventListener('change', () =>
     content.querySelector('#currency-fields')!.classList.toggle('hidden', !enabled.checked))
@@ -3682,6 +4422,9 @@ function renderCurrencySettings(content: HTMLElement, element: HTMLElement) {
       secondaryCurrencyName: name,
       secondaryCurrencySymbol: symbol,
       exchangeRate: enabled.checked ? exchangeRate : settings.exchangeRate,
+      showSecondaryForUsdServices: showSecondaryForUsdServices.checked,
+      showUsdForSecondaryServices: showUsdForSecondaryServices.checked,
+      showDualCurrencyDocuments: showDualCurrencyDocuments.checked,
     }
     saveCachedSettings(dataUserId, settings)
     try {
@@ -3731,6 +4474,9 @@ function renderBackupSettings(content: HTMLElement) {
         darkMode: settings.darkMode,
         secondaryCurrencySymbol: settings.secondaryCurrencySymbol,
         secondaryCurrencyName: settings.secondaryCurrencyName,
+        showSecondaryForUsdServices: settings.showSecondaryForUsdServices,
+        showUsdForSecondaryServices: settings.showUsdForSecondaryServices,
+        showDualCurrencyDocuments: settings.showDualCurrencyDocuments,
         companyProfile: settings.companyProfile,
         measurementUnits: settings.measurementUnits,
       })
@@ -3782,12 +4528,14 @@ type InvoiceExportRow = {
   unit: string
   unitPrice: number
   total: number
+  currencyCode: CurrencyCode
 }
 
 type InvoiceDiscount = {
   mode: 'percentage' | 'amount'
   value: number
   amount: number
+  currencyCode: CurrencyCode
 }
 
 type InvoiceExportData = {
@@ -3795,6 +4543,7 @@ type InvoiceExportData = {
   unitTotals: InvoiceUnitTotal[]
   invoiceNumber: string
   total: number
+  totalsByCurrency: CurrencyAmounts
   discount: InvoiceDiscount | null
   exportFormat: InvoiceExportFormat
   exportDate: string
@@ -3809,6 +4558,9 @@ type InvoiceExportData = {
   upfrontPaymentDate: string
   payments?: InvoicePayment[]
   exportNote?: string
+  exchangeRateAtIssue?: number | null
+  secondaryCurrencyNameAtIssue?: string
+  secondaryCurrencySymbolAtIssue?: string
 }
 
 function wrapCanvasText(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
@@ -3906,9 +4658,84 @@ function drawInvoiceCompanyBranding(context: CanvasRenderingContext2D, width: nu
 }
 
 function invoiceCurrencyLabel(currencyCode: string) {
+  return invoiceCurrencyLabelWithSnapshot(
+    currencyCode,
+    settings.secondaryCurrencyName,
+    settings.secondaryCurrencySymbol,
+  )
+}
+
+function invoiceCurrencyLabelWithSnapshot(
+  currencyCode: string,
+  secondaryCurrencyName: string | undefined,
+  secondaryCurrencySymbol: string | undefined,
+) {
   if (currencyCode === 'USD') return USD_CURRENCY_SYMBOL
-  if (currencyCode === 'SECONDARY') return secondaryCurrencyLabel()
+  if (currencyCode === 'SECONDARY') {
+    const name = secondaryCurrencyName?.trim()
+    const symbol = secondaryCurrencySymbol?.trim()
+    if (name && symbol) return `${name} (${symbol})`
+    return name || symbol || 'العملة الثانوية'
+  }
   return currencyCode
+}
+
+function formatCurrencyAmount(
+  amount: number,
+  currencyCode: CurrencyCode,
+  secondaryCurrencyName = settings.secondaryCurrencyName,
+  secondaryCurrencySymbol = settings.secondaryCurrencySymbol,
+) {
+  return `${money(amount)} ${invoiceCurrencyLabelWithSnapshot(
+    currencyCode,
+    secondaryCurrencyName,
+    secondaryCurrencySymbol,
+  )}`
+}
+
+function formatExchangeRate(
+  rate: number | null | undefined,
+  secondaryCurrencyName: string | undefined,
+  secondaryCurrencySymbol: string | undefined,
+) {
+  if (!Number.isFinite(rate) || (rate ?? 0) <= 0) return null
+  const currencyLabel = invoiceCurrencyLabelWithSnapshot(
+    'SECONDARY',
+    secondaryCurrencyName,
+    secondaryCurrencySymbol,
+  )
+  return `1 ${USD_CURRENCY_SYMBOL} = ${money(rate!)} ${currencyLabel}`
+}
+
+function formatSavedExchangeRate(payment: Pick<
+  InvoicePayment,
+  'exchangeRateAtPayment' | 'secondaryCurrencyNameAtPayment' | 'secondaryCurrencySymbolAtPayment'
+>) {
+  return formatExchangeRate(
+    payment.exchangeRateAtPayment,
+    payment.secondaryCurrencyNameAtPayment,
+    payment.secondaryCurrencySymbolAtPayment,
+  )
+}
+
+function convertCurrencyAmount(
+  amount: number,
+  fromCurrency: CurrencyCode,
+  toCurrency: CurrencyCode,
+  exchangeRate: number | null | undefined,
+) {
+  if (!Number.isFinite(amount) || amount < 0) return null
+  if (fromCurrency === toCurrency) return Number(amount.toFixed(2))
+  if (!Number.isFinite(exchangeRate) || (exchangeRate ?? 0) <= 0) return null
+  const converted = fromCurrency === 'USD'
+    ? amount * exchangeRate!
+    : amount / exchangeRate!
+  return Number.isFinite(converted) ? Number(converted.toFixed(2)) : null
+}
+
+function addCurrencyAmount(totals: CurrencyAmounts, currencyCode: CurrencyCode, amount: number) {
+  const next = (totals[currencyCode] || 0) + amount
+  if (Number.isFinite(next)) totals[currencyCode] = Number(next.toFixed(2))
 }
 
 function getFollowingInvoiceNumber(currentNumber: unknown) {
@@ -3950,24 +4777,41 @@ function invoicePriceInUsd(service: WorkService): number | null {
 }
 
 function aggregateInvoiceQuantities(
-  items: Iterable<{ unit: string; quantity: number; amount: number | null }>,
+  items: Iterable<{ unit: string; quantity: number; amount: number | null; currencyCode?: CurrencyCode }>,
 ): InvoiceUnitTotal[] {
-  const totals = new Map<string, { quantity: number; amount: number; amountComplete: boolean }>()
+  const totals = new Map<string, {
+    unit: string
+    currencyCode: CurrencyCode
+    quantity: number
+    amount: number
+    amountComplete: boolean
+  }>()
   for (const item of items) {
     if (!item.unit.trim() || !Number.isFinite(item.quantity) || item.quantity <= 0) continue
-    const current = totals.get(item.unit) ?? { quantity: 0, amount: 0, amountComplete: true }
+    const currencyCode = item.currencyCode || 'USD'
+    const key = `${currencyCode}\u0000${item.unit}`
+    const current = totals.get(key) ?? {
+      unit: item.unit,
+      currencyCode,
+      quantity: 0,
+      amount: 0,
+      amountComplete: true,
+    }
     const quantity = current.quantity + item.quantity
     if (!Number.isFinite(quantity)) continue
     const amountIsValid = item.amount !== null && Number.isFinite(item.amount) && item.amount >= 0
     const amount = amountIsValid ? current.amount + (item.amount ?? 0) : current.amount
-    totals.set(item.unit, {
+    totals.set(key, {
+      unit: item.unit,
+      currencyCode,
       quantity,
       amount: Number.isFinite(amount) ? amount : current.amount,
       amountComplete: current.amountComplete && amountIsValid && Number.isFinite(amount),
     })
   }
-  return [...totals].map(([unit, total]) => ({
-    unit,
+  return [...totals.values()].map((total) => ({
+    unit: total.unit,
+    currencyCode: total.currencyCode,
     quantity: total.quantity,
     amount: total.amountComplete ? total.amount : null,
   }))
@@ -4094,10 +4938,11 @@ async function exportServicesToImage(
     ])
     const width = 840
     const height = 1188
-    const pageSize = 20
+    const showSecondaryPrices = settings.showDualCurrencyDocuments && isSecondaryCurrencyConfigured()
+    const pageSize = showSecondaryPrices ? 16 : 20
     const tableTop = 232
     const headerHeight = 50
-    const rowHeight = 40
+    const rowHeight = showSecondaryPrices ? 48 : 40
     const tableLeft = 40
     const tableWidth = 760
     const pageCount = Math.ceil(rows.length / pageSize)
@@ -4158,7 +5003,9 @@ async function exportServicesToImage(
       context.textAlign = 'center'
       context.font = '600 12px "Cairo", sans-serif'
       context.fillText(
-        'تنويه: هذه قائمة بأسعار الخدمات، وليست فاتورةً عن أعمال منفذة.',
+        showSecondaryPrices
+          ? 'تنويه: هذه قائمة بأسعار الخدمات وليست فاتورة؛ المقابل الثانوي تقديري بسعر الصرف الحالي.'
+          : 'تنويه: هذه قائمة بأسعار الخدمات، وليست فاتورةً عن أعمال منفذة.',
         width / 2,
         218,
         tableWidth,
@@ -4234,11 +5081,17 @@ async function exportServicesToImage(
         context.fillText(unitText, 260, y + 27)
 
         context.fillStyle = '#007d79'
-        context.font = '800 18px "Cairo", sans-serif'
-        const priceText = service.currencyCode === 'USD'
-          ? formatUsdAmount(exportPrice)
-          : formatSecondaryCurrency(exportPrice)
-        context.fillText(priceText, 115, y + 27)
+        context.font = showSecondaryPrices ? '800 15px "Cairo", sans-serif' : '800 18px "Cairo", sans-serif'
+        context.fillText(formatUsdAmount(exportPrice), 115, y + (showSecondaryPrices ? 18 : 27))
+        if (showSecondaryPrices) {
+          context.fillStyle = '#718096'
+          context.font = '700 11px "Cairo", sans-serif'
+          context.fillText(
+            `≈ ${money(exportPrice * settings.exchangeRate)} ${settings.secondaryCurrencySymbol}`,
+            115,
+            y + 35,
+          )
+        }
       }
 
       const noteLines = exportNote && pageIndex === pageCount - 1
@@ -4436,23 +5289,67 @@ function invoiceExportPayments(data: InvoiceExportData) {
   return (data.payments && data.payments.length
     ? data.payments
     : (data.upfrontPayment !== null && data.upfrontPayment > 0
-      ? [{ amount: data.upfrontPayment, date: data.upfrontPaymentDate || '', note: '', createdAt: '' }]
+      ? [{
+        amount: data.upfrontPayment,
+        currencyCode: 'USD' as const,
+        exchangeRateAtPayment: null,
+        secondaryCurrencyNameAtPayment: '',
+        secondaryCurrencySymbolAtPayment: '',
+        allocationCurrencyCode: 'USD' as const,
+        allocatedAmount: data.upfrontPayment,
+        date: data.upfrontPaymentDate || '',
+        note: '',
+        createdAt: '',
+      }]
       : [])).filter((payment) => payment.amount > 0)
+}
+
+function invoicePaymentEquivalent(data: InvoiceExportData, payment: InvoicePayment) {
+  if (!settings.showDualCurrencyDocuments) return null
+  const otherCurrency: CurrencyCode = payment.currencyCode === 'USD' ? 'SECONDARY' : 'USD'
+  const converted = convertCurrencyAmount(
+    payment.amount,
+    payment.currencyCode,
+    otherCurrency,
+    payment.exchangeRateAtPayment,
+  )
+  if (converted === null) return null
+  return formatCurrencyAmount(
+    converted,
+    otherCurrency,
+    payment.secondaryCurrencyNameAtPayment || data.secondaryCurrencyNameAtIssue,
+    payment.secondaryCurrencySymbolAtPayment || data.secondaryCurrencySymbolAtIssue,
+  )
 }
 
 function invoicePaymentDisplayRows(
   context: CanvasRenderingContext2D,
   payments: InvoicePayment[],
   totalWidth: number,
+  data: InvoiceExportData,
 ): InvoicePaymentDisplayRow[] {
-  const cards = payments.map((payment, index) => ({
-    payment,
-    index,
-    sublabel: [
-      payment.date ? `التاريخ: ${payment.date}` : '',
-      (payment.note || '').trim(),
-    ].filter(Boolean).join(' — '),
-  }))
+  const cards = payments.map((payment, index) => {
+    const equivalent = invoicePaymentEquivalent(data, payment)
+    const allocation = payment.allocationCurrencyCode !== payment.currencyCode
+      ? `المخصوم من الرصيد: ${formatCurrencyAmount(
+        payment.allocatedAmount,
+        payment.allocationCurrencyCode,
+        data.secondaryCurrencyNameAtIssue,
+        data.secondaryCurrencySymbolAtIssue,
+      )}`
+      : ''
+    return {
+      payment,
+      index,
+      sublabel: [
+        payment.date ? `التاريخ: ${payment.date}` : '',
+        equivalent ? `≈ ${equivalent}` : '',
+        allocation,
+        formatSavedExchangeRate(payment) ? `سعر الصرف: ${formatSavedExchangeRate(payment)}` : '',
+        (payment.note || '').trim(),
+      ].filter(Boolean).join(' — '),
+    }
+  })
   const rows: InvoicePaymentDisplayRow[] = []
   for (let start = 0; start < cards.length; start += 5) {
     const rowCards = cards.slice(start, start + 5)
@@ -4474,6 +5371,7 @@ function invoiceSummaryBlockHeight(
   includeFinancialTotals: boolean,
   hasPayments: boolean,
   paymentRows: InvoicePaymentDisplayRow[],
+  hasSecondaryCurrency: boolean,
 ) {
   let height = 12
   if (includeTotals) {
@@ -4486,7 +5384,8 @@ function invoiceSummaryBlockHeight(
     })
   }
   if (includeFinancialTotals) {
-    height += hasPayments ? 4 + 18 + 2 + 48 : 8 + 22 + 4 + 58
+    const cardHeight = hasSecondaryCurrency ? (hasPayments ? 64 : 74) : (hasPayments ? 48 : 58)
+    height += hasPayments ? 4 + 18 + 2 + cardHeight : 8 + 22 + 4 + cardHeight
   }
   return height
 }
@@ -4496,8 +5395,9 @@ function invoiceSummaryPagePlans(
   hasPayments: boolean,
   firstPageHeight: number,
   continuationPageHeight: number,
+  hasSecondaryCurrency: boolean,
 ): InvoiceSummaryPagePlan[] {
-  const fullHeight = invoiceSummaryBlockHeight(true, true, hasPayments, paymentRows)
+  const fullHeight = invoiceSummaryBlockHeight(true, true, hasPayments, paymentRows, hasSecondaryCurrency)
   if (fullHeight <= firstPageHeight) {
     return [{ includeTotals: true, includeFinancialTotals: true, paymentRows }]
   }
@@ -4512,7 +5412,7 @@ function invoiceSummaryPagePlans(
       const candidateRows = [...pageRows, paymentRows[rowIndex]]
       const includeFinancialTotals = rowIndex === paymentRows.length - 1
       if (
-        invoiceSummaryBlockHeight(includeTotals, includeFinancialTotals, hasPayments, candidateRows) > maxHeight
+        invoiceSummaryBlockHeight(includeTotals, includeFinancialTotals, hasPayments, candidateRows, hasSecondaryCurrency) > maxHeight
         && pageRows.length > 0
       ) {
         break
@@ -4525,6 +5425,7 @@ function invoiceSummaryPagePlans(
           rowIndex === paymentRows.length,
           hasPayments,
           pageRows,
+          hasSecondaryCurrency,
         ) > maxHeight
       ) break
     }
@@ -4541,15 +5442,16 @@ function invoicePageRowCounts(
   totalRows: number,
   singlePageFinalCapacity: number,
   multiPageFinalCapacity: number,
+  continuationPageCapacity: number,
 ) {
   if (totalRows === 0) return [0]
   if (totalRows <= singlePageFinalCapacity) return [totalRows]
 
   const pageRowCounts: number[] = []
   let remainingRows = totalRows
-  while (remainingRows > invoiceContinuationPageCapacity) {
-    pageRowCounts.push(invoiceContinuationPageCapacity)
-    remainingRows -= invoiceContinuationPageCapacity
+  while (remainingRows > continuationPageCapacity) {
+    pageRowCounts.push(continuationPageCapacity)
+    remainingRows -= continuationPageCapacity
   }
   if (remainingRows > multiPageFinalCapacity) {
     pageRowCounts.push(remainingRows)
@@ -4577,6 +5479,9 @@ function drawInvoiceSummary(
     summaryPage.includeFinancialTotals,
     hasPayments,
     summaryPage.paymentRows,
+    data.totalsByCurrency.SECONDARY !== undefined
+      || exportPayments.some((payment) => payment.currencyCode === 'SECONDARY')
+      || Boolean(invoiceSecondaryEquivalent(data, 1)),
   )
   context.fillStyle = '#ffffff'
   context.fillRect(left, top, width, blockHeight)
@@ -4605,8 +5510,16 @@ function drawInvoiceSummary(
     context.strokeStyle = '#c6a253'
     context.lineWidth = 1
     context.strokeRect(left + padding, y, width - padding * 2, quantityCellHeight)
-    const quantitySummary = data.unitTotals.map(({ unit, quantity, amount }) =>
-      `${invoiceQuantity(quantity)} ${unit} = ${amount === null ? '—' : `${money(amount)} $`}`).join('  |  ')
+    const quantitySummary = data.unitTotals.map(({ unit, quantity, amount, currencyCode }) => {
+      if (amount === null) return `${invoiceQuantity(quantity)} ${unit} = —`
+      const secondary = invoiceSecondaryEquivalent(data, amount, currencyCode)
+      return `${invoiceQuantity(quantity)} ${unit} = ${formatCurrencyAmount(
+        amount,
+        currencyCode,
+        data.secondaryCurrencyNameAtIssue,
+        data.secondaryCurrencySymbolAtIssue,
+      )}${secondary ? ` / ${secondary}` : ''}`
+    }).join('  |  ')
     let quantityFontSize = 11
     context.fillStyle = '#203044'
     do {
@@ -4650,7 +5563,13 @@ function drawInvoiceSummary(
         context.fillText(`الدفعة ${card.index + 1}`, cardLeft + cardWidth / 2, cardTop + 12, cardWidth - 10)
         context.fillStyle = '#203044'
         context.font = '800 13px "Cairo", sans-serif'
-        context.fillText(`${money(card.payment.amount)} $`, cardLeft + cardWidth / 2, cardTop + 28, cardWidth - 10)
+        const paymentAmount = formatCurrencyAmount(
+          card.payment.amount,
+          card.payment.currencyCode,
+          card.payment.secondaryCurrencyNameAtPayment,
+          card.payment.secondaryCurrencySymbolAtPayment,
+        )
+        context.fillText(paymentAmount, cardLeft + cardWidth / 2, cardTop + 28, cardWidth - 10)
         if (card.sublabel) {
           context.fillStyle = '#667782'
           context.font = '600 8px "Cairo", sans-serif'
@@ -4677,49 +5596,74 @@ function drawInvoiceSummary(
     y += financialTitleHeight + (hasPayments ? 2 : 4)
 
     const discount = data.discount
-    const hasDiscount = Boolean(discount?.amount)
-    const finalTotal = data.total - (discount?.amount || 0)
+    const discountTotals = getInvoiceDiscountTotals(data.totalsByCurrency, discount)
+    const hasDiscount = getCurrencyAmountsTotal(discountTotals) > 0.00001
+    const netTotals: CurrencyAmounts = {}
+    for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+      netTotals[currencyCode] = Math.max(
+        0,
+        (data.totalsByCurrency[currencyCode] || 0) - (discountTotals[currencyCode] || 0),
+      )
+    }
     const summaryCards: Array<{
       label: string
       value: string
       fill: string
       color: string
-      sublabel?: string
-    }> = hasDiscount && discount
-      ? [
-        { label: 'الإجمالي قبل الخصم', value: `${money(data.total)} $`, fill: '#e8f5f2', color: '#006e69' },
-        {
-          label: discount.mode === 'percentage' ? `الخصم (${discount.value}%)` : 'قيمة الخصم',
-          value: `${money(discount.amount)} $`,
-          fill: '#fff0ed',
-          color: '#c62828',
-        },
-        { label: 'الإجمالي بعد الخصم', value: `${money(finalTotal)} $`, fill: '#e8f5f2', color: '#006e69' },
-      ]
-      : [{
-        label: 'الإجمالي النهائي',
-        value: `${money(finalTotal)} $`,
-        fill: '#e8f5f2',
-        color: '#006e69',
-      }]
-
-    if (hasPayments) {
-      const paidTotal = exportPayments.reduce(
-        (sum, payment) => sum + (Number.isFinite(payment.amount) ? payment.amount : 0),
-        0,
-      )
-      const remainingAmount = Number(Math.max(0, finalTotal - paidTotal).toFixed(2))
-      const isFullyPaid = remainingAmount <= 0.00001
+    }> = []
+    const currencyFormatOptions = {
+      secondaryCurrencyName: data.secondaryCurrencyNameAtIssue,
+      secondaryCurrencySymbol: data.secondaryCurrencySymbolAtIssue,
+    }
+    if (hasDiscount) {
       summaryCards.push(
         {
-          label: 'إجمالي الدفعات',
-          value: `${money(paidTotal)} $`,
+          label: 'الإجمالي قبل الخصم',
+          value: formatCurrencyAmounts(data.totalsByCurrency, currencyFormatOptions),
           fill: '#e8f5f2',
           color: '#006e69',
         },
         {
-          label: isFullyPaid ? 'مسددة بالكامل' : 'المتبقي',
-          value: `${money(remainingAmount)} $`,
+          label: discount?.mode === 'percentage' ? `الخصم (${discount.value}%)` : 'قيمة الخصم',
+          value: formatCurrencyAmounts(discountTotals, currencyFormatOptions),
+          fill: '#fff0ed',
+          color: '#c62828',
+        },
+      )
+    }
+    summaryCards.push({
+      label: hasDiscount ? 'الإجمالي بعد الخصم' : 'الإجمالي النهائي',
+      value: formatCurrencyAmounts(netTotals, currencyFormatOptions),
+      fill: '#e8f5f2',
+      color: '#006e69',
+    })
+
+    let remainingTotals: CurrencyAmounts = { ...netTotals }
+    if (hasPayments) {
+      const paidTotals: CurrencyAmounts = {}
+      exportPayments.forEach((payment) => addCurrencyAmount(
+        paidTotals,
+        payment.allocationCurrencyCode || 'USD',
+        Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
+      ))
+      remainingTotals = {}
+      for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+        remainingTotals[currencyCode] = Math.max(
+          0,
+          (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0),
+        )
+      }
+      const isFullyPaid = getCurrencyAmountsTotal(remainingTotals) <= 0.00001
+      summaryCards.push(
+        {
+          label: 'المسدد من رصيد الفاتورة',
+          value: formatCurrencyAmounts(paidTotals, currencyFormatOptions),
+          fill: '#e8f5f2',
+          color: '#006e69',
+        },
+        {
+          label: isFullyPaid ? 'مسددة بالكامل · المتبقي' : 'المتبقي',
+          value: formatCurrencyAmounts(remainingTotals, currencyFormatOptions),
           fill: isFullyPaid ? '#ecfdf3' : '#fff4e5',
           color: isFullyPaid ? '#166534' : '#c2410c',
         },
@@ -4728,7 +5672,8 @@ function drawInvoiceSummary(
 
     const cardGap = 8
     const cardWidth = (width - padding * 2 - cardGap * (summaryCards.length - 1)) / summaryCards.length
-    const cardHeight = hasPayments ? 48 : 58
+    const hasSecondaryCurrency = data.totalsByCurrency.SECONDARY !== undefined
+    const cardHeight = hasSecondaryCurrency ? (hasPayments ? 64 : 74) : (hasPayments ? 48 : 58)
     let cardRight = right - padding
     summaryCards.forEach((card) => {
       const cardLeft = cardRight - cardWidth
@@ -4741,7 +5686,12 @@ function drawInvoiceSummary(
       context.fillStyle = card.color
       context.font = '700 10px "Cairo", sans-serif'
       context.fillText(card.label, cardLeft + cardWidth / 2, y + 15, cardWidth - 10)
-      context.font = '800 14px "Cairo", sans-serif'
+      let valueFontSize = 12
+      do {
+        context.font = `800 ${valueFontSize}px "Cairo", sans-serif`
+        if (context.measureText(card.value).width <= cardWidth - 10 || valueFontSize === 8) break
+        valueFontSize -= 1
+      } while (true)
       if (
         card.label === 'الإجمالي النهائي'
         || card.label === 'الإجمالي بعد الخصم'
@@ -4749,17 +5699,12 @@ function drawInvoiceSummary(
         || card.label === 'مسددة بالكامل'
       ) {
         const valueBoxWidth = Math.min(cardWidth - 16, context.measureText(card.value).width + 20)
-        const valueBoxY = y + 25
+        const valueBoxY = y + (hasSecondaryCurrency ? 23 : 25)
         context.strokeStyle = '#c62828'
         context.lineWidth = 2
-        context.strokeRect(cardLeft + cardWidth / 2 - valueBoxWidth / 2, valueBoxY, valueBoxWidth, 20)
+        context.strokeRect(cardLeft + cardWidth / 2 - valueBoxWidth / 2, valueBoxY, valueBoxWidth, 18)
       }
-      if (card.value) context.fillText(card.value, cardLeft + cardWidth / 2, y + 40, cardWidth - 10)
-      if (card.sublabel) {
-        context.fillStyle = '#166534'
-        context.font = '600 8px "Cairo", sans-serif'
-        context.fillText(card.sublabel, cardLeft + cardWidth / 2, y + 46, cardWidth - 10)
-      }
+      if (card.value) context.fillText(card.value, cardLeft + cardWidth / 2, y + (hasSecondaryCurrency ? 35 : 40), cardWidth - 10)
       cardRight = cardLeft - cardGap
     })
     y += cardHeight
@@ -4785,11 +5730,15 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
   const width = 840
   const height = 1188
   const headerHeight = 42
-  const rowHeight = 32
+  const exportPayments = invoiceExportPayments(data)
+  const hasSecondaryCurrency = data.rows.some((row) => row.currencyCode === 'SECONDARY')
+    || exportPayments.some((payment) => payment.currencyCode === 'SECONDARY')
+    || Boolean(invoiceSecondaryEquivalent(data, 1))
+  const rowHeight = hasSecondaryCurrency ? 42 : 32
+  const continuationPageCapacity = hasSecondaryCurrency ? 18 : invoiceContinuationPageCapacity
   const tableLeft = 40
   const tableRight = 800
   const tableTop = 278
-  const exportPayments = invoiceExportPayments(data)
   const hasPaymentsSection = exportPayments.length > 0
   const measureContext = document.createElement('canvas').getContext('2d')
   if (!measureContext) throw new Error('Canvas unavailable')
@@ -4797,10 +5746,17 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
     measureContext,
     exportPayments,
     tableRight - tableLeft - 12,
+    data,
   )
   const exportNote = (data.exportNote || '').trim()
   const summaryBottomLimit = exportNote ? 1090 : 1120
-  const summaryHeight = invoiceSummaryBlockHeight(true, true, hasPaymentsSection, paymentRows)
+  const summaryHeight = invoiceSummaryBlockHeight(
+    true,
+    true,
+    hasPaymentsSection,
+    paymentRows,
+    hasSecondaryCurrency,
+  )
   const singlePageSummaryGap = 12
   const multiPageSummaryGap = 26
   const finalCapacityForGap = (gap: number) => Math.max(0, Math.min(
@@ -4815,6 +5771,7 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
     data.rows.length,
     singlePageFinalCapacity,
     multiPageFinalCapacity,
+    continuationPageCapacity,
   )
   const firstSummaryTopGap = data.rows.length > singlePageFinalCapacity
     ? multiPageSummaryGap
@@ -4824,6 +5781,7 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
     hasPaymentsSection,
     summaryBottomLimit - tableTop - firstSummaryTopGap,
     summaryBottomLimit - tableTop - singlePageSummaryGap,
+    hasSecondaryCurrency,
   )
   const lastServicePageIndex = servicePageRowCounts.length - 1
   const pagePlans = servicePageRowCounts.map((serviceRowCount, pageIndex) => {
@@ -4834,7 +5792,7 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
         ? 0
         : isSummaryPage && summaryPages.length === 1
           ? serviceRowCount
-          : invoiceContinuationPageCapacity,
+          : continuationPageCapacity,
       summary: isSummaryPage ? summaryPages[0] : null,
     }
   })
@@ -4847,9 +5805,9 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
   const columns = [
     { title: 'م', width: 42, key: 'number' },
     { title: 'اسم الخدمة', width: hasNotes ? 237 : 342, key: 'name' },
-    { title: 'سعر الوحدة ($)', width: valueColumnWidth, key: 'unitPrice' },
+    { title: 'سعر الوحدة', width: valueColumnWidth, key: 'unitPrice' },
     { title: 'الكمية', width: valueColumnWidth, key: 'quantity' },
-    { title: 'الإجمالي ($)', width: valueColumnWidth, key: 'total' },
+    { title: 'الإجمالي', width: valueColumnWidth, key: 'total' },
     ...(hasNotes ? [{ title: 'الملاحظات', width: 130, key: 'notes' }] : []),
   ]
   const canvases: HTMLCanvasElement[] = []
@@ -4957,9 +5915,24 @@ async function renderInvoiceCanvases(data: InvoiceExportData, imageScale: ImageE
                   : column.key === 'quantity'
                     ? `${invoiceQuantity(row.quantity)}${row.unit ? ` ${row.unit}` : ''}`
                     : column.key === 'unitPrice'
-                      ? `${money(row.unitPrice)} $`
-                      : `${money(row.total)} $`
+                      ? formatCurrencyAmount(row.unitPrice, row.currencyCode, data.secondaryCurrencyNameAtIssue, data.secondaryCurrencySymbolAtIssue)
+                      : formatCurrencyAmount(row.total, row.currencyCode, data.secondaryCurrencyNameAtIssue, data.secondaryCurrencySymbolAtIssue)
+          const secondaryAmount = hasSecondaryCurrency && row && column.key === 'unitPrice'
+            ? invoiceSecondaryEquivalent(data, row.unitPrice, row.currencyCode)
+            : hasSecondaryCurrency && row && column.key === 'total'
+              ? invoiceSecondaryEquivalent(data, row.total, row.currencyCode)
+              : null
           context.fillStyle = '#203044'
+          if (secondaryAmount) {
+            context.textAlign = 'center'
+            context.font = '700 10px "Cairo", sans-serif'
+            context.fillText(value, left + column.width / 2, y + 15, column.width - 8)
+            context.fillStyle = '#718096'
+            context.font = '600 8px "Cairo", sans-serif'
+            context.fillText(`≈ ${secondaryAmount}`, left + column.width / 2, y + 32, column.width - 8)
+            right = left
+            return
+          }
           const isTextColumn = column.key === 'name' || column.key === 'notes'
           context.textAlign = isTextColumn ? 'right' : 'center'
           const maxWidth = column.width - (isTextColumn ? 14 : 8)
@@ -5159,23 +6132,158 @@ function getInvoiceRootVersions(rootId: string): InvoiceRecord[] {
     .sort((a, b) => a.version - b.version || a.savedAt.localeCompare(b.savedAt))
 }
 
+function getInvoiceGrossTotals(record: InvoiceRecord): CurrencyAmounts {
+  const savedTotals = parseCurrencyAmounts(record.totalsByCurrency)
+  if (Object.keys(savedTotals).length) return savedTotals
+  const totals: CurrencyAmounts = {}
+  for (const row of record.rows) addCurrencyAmount(totals, row.currencyCode || 'USD', row.total)
+  if (!Object.keys(totals).length && record.total > 0) totals.USD = record.total
+  return totals
+}
+
+function getInvoiceDiscountTotals(
+  totals: CurrencyAmounts,
+  discount: StoredInvoiceDiscount | InvoiceDiscount | null,
+): CurrencyAmounts {
+  const discounts: CurrencyAmounts = {}
+  if (!discount || !Number.isFinite(discount.value) || discount.value <= 0) return discounts
+  if (discount.mode === 'percentage') {
+    for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+      const gross = totals[currencyCode] || 0
+      if (gross > 0) discounts[currencyCode] = Number((gross * Math.min(discount.value, 100) / 100).toFixed(2))
+    }
+    return discounts
+  }
+  const currencyCode = discount.currencyCode || 'USD'
+  const gross = totals[currencyCode] || 0
+  const amount = Number.isFinite(discount.amount) && discount.amount > 0 ? discount.amount : discount.value
+  discounts[currencyCode] = Math.min(gross, amount)
+  return discounts
+}
+
+function getInvoiceNetTotals(record: InvoiceRecord): CurrencyAmounts {
+  const totals = getInvoiceGrossTotals(record)
+  const discounts = getInvoiceDiscountTotals(totals, record.discount)
+  const netTotals: CurrencyAmounts = {}
+  for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+    const net = Math.max(0, (totals[currencyCode] || 0) - (discounts[currencyCode] || 0))
+    if (net > 0 || totals[currencyCode] !== undefined) netTotals[currencyCode] = Number(net.toFixed(2))
+  }
+  return netTotals
+}
+
+function getInvoicePaidTotals(record: InvoiceRecord): CurrencyAmounts {
+  const totals: CurrencyAmounts = {}
+  for (const payment of record.payments) {
+    const allocatedAmount = Number.isFinite(payment.allocatedAmount) && payment.allocatedAmount >= 0
+      ? payment.allocatedAmount
+      : payment.amount
+    if (Number.isFinite(allocatedAmount) && allocatedAmount >= 0) {
+      addCurrencyAmount(totals, payment.allocationCurrencyCode || 'USD', allocatedAmount)
+    }
+  }
+  return totals
+}
+
+function getInvoiceRemainingTotals(record: InvoiceRecord): CurrencyAmounts {
+  const netTotals = getInvoiceNetTotals(record)
+  const paidTotals = getInvoicePaidTotals(record)
+  const remaining: CurrencyAmounts = {}
+  for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+    const balance = Math.max(0, (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0))
+    if (balance > 0 || netTotals[currencyCode] !== undefined) remaining[currencyCode] = Number(balance.toFixed(2))
+  }
+  return remaining
+}
+
+function getCurrencyAmountsTotal(amounts: CurrencyAmounts): number {
+  return (amounts.USD || 0) + (amounts.SECONDARY || 0)
+}
+
+function formatCurrencyAmounts(amounts: CurrencyAmounts, options?: {
+  secondaryCurrencyName?: string
+  secondaryCurrencySymbol?: string
+  includeZero?: boolean
+}) {
+  return (['USD', 'SECONDARY'] as const)
+    .filter((currencyCode) => options?.includeZero
+      ? amounts[currencyCode] !== undefined
+      : (amounts[currencyCode] || 0) > 0.00001)
+    .map((currencyCode) => formatCurrencyAmount(
+      amounts[currencyCode] || 0,
+      currencyCode,
+      options?.secondaryCurrencyName,
+      options?.secondaryCurrencySymbol,
+    ))
+    .join('، ') || '—'
+}
+
+type CurrencyAmountBucket = {
+  currencyCode: CurrencyCode
+  amount: number
+  secondaryCurrencyName: string
+  secondaryCurrencySymbol: string
+}
+
+function aggregateCurrencyBuckets(entries: Array<{
+  amounts: CurrencyAmounts
+  secondaryCurrencyName?: string
+  secondaryCurrencySymbol?: string
+}>): CurrencyAmountBucket[] {
+  const buckets = new Map<string, CurrencyAmountBucket>()
+  entries.forEach(({ amounts, secondaryCurrencyName = '', secondaryCurrencySymbol = '' }) => {
+    for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+      const amount = amounts[currencyCode] || 0
+      if (amount <= 0.00001) continue
+      const name = currencyCode === 'SECONDARY' ? secondaryCurrencyName : ''
+      const symbol = currencyCode === 'SECONDARY' ? secondaryCurrencySymbol : ''
+      const key = currencyCode === 'USD' ? 'USD' : `SECONDARY:${name}:${symbol}`
+      const bucket = buckets.get(key) || {
+        currencyCode,
+        amount: 0,
+        secondaryCurrencyName: name,
+        secondaryCurrencySymbol: symbol,
+      }
+      bucket.amount = Number((bucket.amount + amount).toFixed(2))
+      buckets.set(key, bucket)
+    }
+  })
+  return [...buckets.values()]
+}
+
+function formatCurrencyBuckets(buckets: CurrencyAmountBucket[]) {
+  return buckets.map((bucket) => formatCurrencyAmount(
+    bucket.amount,
+    bucket.currencyCode,
+    bucket.secondaryCurrencyName,
+    bucket.secondaryCurrencySymbol,
+  )).join('، ') || '—'
+}
+
+function currencyBucketsHaveAmount(buckets: CurrencyAmountBucket[]) {
+  return buckets.some((bucket) => bucket.amount > 0.00001)
+}
+
 function getInvoiceNetTotal(record: InvoiceRecord): number {
-  return Math.max(0, record.total - (record.discount?.amount || 0))
+  return getInvoiceNetTotals(record).USD || 0
 }
 
 function getInvoicePaidTotal(record: InvoiceRecord): number {
-  return record.payments.reduce((sum, payment) => sum + (Number.isFinite(payment.amount) ? payment.amount : 0), 0)
+  return getInvoicePaidTotals(record).USD || 0
 }
 
 function getInvoiceRemainingTotal(record: InvoiceRecord): number {
-  return Math.max(0, Number((getInvoiceNetTotal(record) - getInvoicePaidTotal(record)).toFixed(2)))
+  return getInvoiceRemainingTotals(record).USD || 0
 }
 
 function getInvoicePaymentStatus(record: InvoiceRecord): { key: 'paid' | 'partial' | 'unpaid'; label: string } {
-  const net = getInvoiceNetTotal(record)
-  const paid = getInvoicePaidTotal(record)
-  if (net <= 0.00001 || paid >= net - 0.00001) return { key: 'paid', label: 'مسددة بالكامل' }
-  if (paid > 0.00001) return { key: 'partial', label: 'مسددة جزئيًا' }
+  const net = getInvoiceNetTotals(record)
+  const paid = getInvoicePaidTotals(record)
+  const remaining = getInvoiceRemainingTotals(record)
+  if (getCurrencyAmountsTotal(net) <= 0.00001 || getCurrencyAmountsTotal(remaining) <= 0.00001) {
+    return { key: 'paid', label: 'مسددة بالكامل' }
+  }
+  if (getCurrencyAmountsTotal(paid) > 0.00001) return { key: 'partial', label: 'مسددة جزئيًا' }
   return { key: 'unpaid', label: 'غير مسددة' }
 }
 
@@ -5189,7 +6297,7 @@ function getInvoiceRecordEditableItems(record: InvoiceRecord): StoredInvoiceEdit
     price: String(row.unitPrice),
     unit: row.unit,
     unitCode: null as ServiceUnit | null,
-    currencyCode: 'USD',
+    currencyCode: row.currencyCode || 'USD',
   }))
 }
 
@@ -5207,6 +6315,7 @@ function invoiceRecordToExportData(record: InvoiceRecord): InvoiceExportData {
     unitTotals: record.unitTotals.map((item) => ({ ...item })),
     invoiceNumber: record.rootInvoiceNumber || record.invoiceNumber,
     total: record.total,
+    totalsByCurrency: getInvoiceGrossTotals(record),
     discount: record.discount ? { ...record.discount } : null,
     exportFormat: record.exportFormat || 'image-high',
     exportDate: record.exportDate || formatInvoiceDateTime(new Date()),
@@ -5221,6 +6330,9 @@ function invoiceRecordToExportData(record: InvoiceRecord): InvoiceExportData {
     upfrontPaymentDate: lastPayment?.date || '',
     payments,
     exportNote: '',
+    exchangeRateAtIssue: record.exchangeRateAtIssue,
+    secondaryCurrencyNameAtIssue: record.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbolAtIssue: record.secondaryCurrencySymbolAtIssue,
   }
 }
 
@@ -5230,6 +6342,7 @@ function invoiceTermsSignature(record: InvoiceRecord): string {
     unitTotals: record.unitTotals,
     items: record.items.map(({ id: _id, ...item }) => item),
     total: record.total,
+    totalsByCurrency: record.totalsByCurrency,
     discount: record.discount,
     customerId: record.customerId,
     customerName: record.customerName,
@@ -5244,10 +6357,10 @@ type CorrectionChange = { label: string; before?: string; after?: string; text?:
 type CorrectionEntry = { version: InvoiceRecord; when: string; summary: string; tags: string[]; changes: CorrectionChange[] }
 
 function describeDiscount(discount: StoredInvoiceDiscount): string {
-  if (!discount || !Number.isFinite(discount.amount) || discount.amount <= 0) return 'بدون خصم'
+  if (!discount || !Number.isFinite(discount.value) || discount.value <= 0) return 'بدون خصم'
   return discount.mode === 'percentage'
-    ? `${money(discount.amount)} $ (${money(discount.value)}%)`
-    : `${money(discount.amount)} $ (مبلغ ثابت)`
+    ? `${money(discount.value)}% على كل عملة`
+    : `${formatCurrencyAmount(discount.amount, discount.currencyCode)} (مبلغ ثابت)`
 }
 
 function correctionItemName(item: { name?: string }, index: number): string {
@@ -5257,15 +6370,29 @@ function correctionItemName(item: { name?: string }, index: number): string {
 
 function describePayment(payment: InvoicePayment | undefined): string {
   if (!payment) return '—'
-  const amount = Number.isFinite(payment.amount) ? `${money(payment.amount)} $` : '—'
+  const amount = Number.isFinite(payment.amount)
+    ? formatCurrencyAmount(payment.amount, payment.currencyCode, payment.secondaryCurrencyNameAtPayment, payment.secondaryCurrencySymbolAtPayment)
+    : '—'
+  const allocation = payment.currencyCode === payment.allocationCurrencyCode
+    ? ''
+    : ` (سُوّيت إلى ${formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode)})`
+  const rate = payment.exchangeRateAtPayment !== null
+    ? `سعر الصرف المحفوظ: 1$ = ${money(payment.exchangeRateAtPayment)} ${payment.secondaryCurrencySymbolAtPayment || 'العملة الثانوية'}`
+    : ''
   const date = (payment.date || '').trim() || 'بدون تاريخ'
   const note = (payment.note || '').trim()
-  return `${amount} — ${date}${note ? ` (${note})` : ''}`
+  return `${amount}${allocation} — ${date}${rate ? ` (${rate})` : ''}${note ? ` (${note})` : ''}`
 }
 
 function paymentsSignature(record: InvoiceRecord): string {
   return JSON.stringify((record.payments || []).map((payment) => ({
     amount: Number.isFinite(payment.amount) ? Number(payment.amount.toFixed(2)) : 0,
+    currencyCode: payment.currencyCode,
+    exchangeRateAtPayment: payment.exchangeRateAtPayment,
+    secondaryCurrencyNameAtPayment: payment.secondaryCurrencyNameAtPayment,
+    secondaryCurrencySymbolAtPayment: payment.secondaryCurrencySymbolAtPayment,
+    allocationCurrencyCode: payment.allocationCurrencyCode,
+    allocatedAmount: payment.allocatedAmount,
     date: payment.date || '',
     note: payment.note || '',
   })))
@@ -5311,7 +6438,9 @@ function describeInvoiceCorrection(previous: InvoiceRecord, current: InvoiceReco
     if ((prev.name || '').trim() !== (curr.name || '').trim()) itemChanges.push(`الاسم: ${(prev.name || '').trim() || '—'} ← ${(curr.name || '').trim() || '—'}`)
     if ((prev.unit || '').trim() !== (curr.unit || '').trim()) itemChanges.push(`الوحدة: ${(prev.unit || '').trim() || '—'} ← ${(curr.unit || '').trim() || '—'}`)
     if ((prev.quantity || '').trim() !== (curr.quantity || '').trim()) itemChanges.push(`الكمية: ${(prev.quantity || '').trim() || '—'} ← ${(curr.quantity || '').trim() || '—'}`)
-    if ((prev.price || '').trim() !== (curr.price || '').trim()) itemChanges.push(`السعر: ${(prev.price || '').trim() || '—'} ← ${(curr.price || '').trim() || '—'} $`)
+    if ((prev.price || '').trim() !== (curr.price || '').trim() || prev.currencyCode !== curr.currencyCode) {
+      itemChanges.push(`السعر: ${(prev.price || '').trim() || '—'} ${invoiceCurrencyLabel(prev.currencyCode)} ← ${(curr.price || '').trim() || '—'} ${invoiceCurrencyLabel(curr.currencyCode)}`)
+    }
     if ((prev.notes || '').trim() !== (curr.notes || '').trim()) itemChanges.push(`الملاحظات: ${(prev.notes || '').trim() || '—'} ← ${(curr.notes || '').trim() || '—'}`)
     if (itemChanges.length) {
       changes.push({ label: name, text: itemChanges.join(' • ') })
@@ -5321,7 +6450,9 @@ function describeInvoiceCorrection(previous: InvoiceRecord, current: InvoiceReco
   for (const [id, { item: curr, index }] of currItemsById) {
     if (prevItemsById.has(id)) continue
     const qty = curr.quantity?.trim() ? curr.quantity.trim() : '—'
-    const price = curr.price?.trim() ? `${money(Number(curr.price))} $` : '—'
+    const price = curr.price?.trim()
+      ? formatCurrencyAmount(Number(curr.price), curr.currencyCode)
+      : '—'
     changes.push({
       label: 'إضافة خدمة',
       text: `${(curr.name || '').trim() || `خدمة #${index + 1}`} (${qty} ${curr.unit || ''} × ${price})`.trim(),
@@ -5354,16 +6485,28 @@ function describeInvoiceCorrection(previous: InvoiceRecord, current: InvoiceReco
     }
   }
 
-  const prevNet = getInvoiceNetTotal(previous)
-  const currNet = getInvoiceNetTotal(current)
-  if (Math.abs(prevNet - currNet) > 0.00001) {
-    changes.push({ label: 'صافي الفاتورة', before: `${money(prevNet)} $`, after: `${money(currNet)} $` })
+  const prevNet = formatCurrencyAmounts(getInvoiceNetTotals(previous), {
+    secondaryCurrencyName: previous.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbol: previous.secondaryCurrencySymbolAtIssue,
+  })
+  const currNet = formatCurrencyAmounts(getInvoiceNetTotals(current), {
+    secondaryCurrencyName: current.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbol: current.secondaryCurrencySymbolAtIssue,
+  })
+  if (prevNet !== currNet) {
+    changes.push({ label: 'صافي الفاتورة', before: prevNet, after: currNet })
     tags.add('مبالغ')
   }
-  const prevRemaining = getInvoiceRemainingTotal(previous)
-  const currRemaining = getInvoiceRemainingTotal(current)
-  if (Math.abs(prevRemaining - currRemaining) > 0.00001) {
-    changes.push({ label: 'المتبقي', before: `${money(prevRemaining)} $`, after: `${money(currRemaining)} $` })
+  const prevRemaining = formatCurrencyAmounts(getInvoiceRemainingTotals(previous), {
+    secondaryCurrencyName: previous.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbol: previous.secondaryCurrencySymbolAtIssue,
+  })
+  const currRemaining = formatCurrencyAmounts(getInvoiceRemainingTotals(current), {
+    secondaryCurrencyName: current.secondaryCurrencyNameAtIssue,
+    secondaryCurrencySymbol: current.secondaryCurrencySymbolAtIssue,
+  })
+  if (prevRemaining !== currRemaining) {
+    changes.push({ label: 'المتبقي', before: prevRemaining, after: currRemaining })
     tags.add('دفعات')
   }
 
@@ -5475,6 +6618,7 @@ async function saveExportedInvoiceRecord(
       unitTotals: data.unitTotals.map((item) => ({ ...item })),
       items: editableItems.map((item) => ({ ...item })),
       total: data.total,
+      totalsByCurrency: { ...data.totalsByCurrency },
       discount: data.discount ? { ...data.discount } : null,
       exportFormat: data.exportFormat,
       exportDate,
@@ -5485,6 +6629,9 @@ async function saveExportedInvoiceRecord(
       workshopName: data.workshopName,
       responsibleTeacherName: data.responsibleTeacherName,
       payments,
+      exchangeRateAtIssue: data.exchangeRateAtIssue ?? sourceRecord.exchangeRateAtIssue ?? null,
+      secondaryCurrencyNameAtIssue: data.secondaryCurrencyNameAtIssue || sourceRecord.secondaryCurrencyNameAtIssue || '',
+      secondaryCurrencySymbolAtIssue: data.secondaryCurrencySymbolAtIssue || sourceRecord.secondaryCurrencySymbolAtIssue || '',
       savedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -5503,6 +6650,7 @@ async function saveExportedInvoiceRecord(
     unitTotals: data.unitTotals.map((item) => ({ ...item })),
     items: editableItems.map((item) => ({ ...item })),
     total: data.total,
+    totalsByCurrency: { ...data.totalsByCurrency },
     discount: data.discount ? { ...data.discount } : null,
     exportFormat: data.exportFormat,
     exportDate,
@@ -5513,6 +6661,9 @@ async function saveExportedInvoiceRecord(
     workshopName: data.workshopName,
     responsibleTeacherName: data.responsibleTeacherName,
     payments,
+    exchangeRateAtIssue: data.exchangeRateAtIssue ?? null,
+    secondaryCurrencyNameAtIssue: data.secondaryCurrencyNameAtIssue || '',
+    secondaryCurrencySymbolAtIssue: data.secondaryCurrencySymbolAtIssue || '',
     savedAt: now,
     createdAt: now,
     updatedAt: now,
@@ -5537,7 +6688,6 @@ function openInvoiceCustomerExportDialog(
   const isExportSave = mode === 'export-save'
   const allowDataEdit = !isExportOnly
   const showFormat = isExportOnly
-  const formatAmount = (value: number) => formatUsdAmount(value)
   const fixedInvoiceNumber = context?.sourceRecord
     ? (context.sourceRecord.rootInvoiceNumber || context.sourceRecord.invoiceNumber)
     : null
@@ -5586,9 +6736,9 @@ function openInvoiceCustomerExportDialog(
       </div>`}
       <div class="invoice-export-summary">
         <div class="invoice-export-count-card"><span>عدد الخدمات</span><strong>${data.rows.length}</strong></div>
-        <div class="invoice-export-total-card"><span data-invoice-total-label>إجمالي الفاتورة</span><strong data-invoice-total-before>${formatAmount(data.total)}</strong></div>
-        <div class="invoice-export-discount-card" hidden><span data-invoice-discount-label>قيمة الخصم</span><strong data-invoice-discount-total>${formatAmount(0)}</strong></div>
-        <div class="invoice-export-final-card" hidden><span>الإجمالي بعد الخصم</span><strong data-invoice-total-after>${formatAmount(data.total)}</strong></div>
+        <div class="invoice-export-total-card"><span data-invoice-total-label>إجمالي الفاتورة</span><strong data-invoice-total-before>${escapeHtml(formatCurrencyAmounts(data.totalsByCurrency))}</strong></div>
+        <div class="invoice-export-discount-card" hidden><span data-invoice-discount-label>قيمة الخصم</span><strong data-invoice-discount-total>—</strong></div>
+        <div class="invoice-export-final-card" hidden><span>الإجمالي بعد الخصم</span><strong data-invoice-total-after>${escapeHtml(formatCurrencyAmounts(data.totalsByCurrency))}</strong></div>
       </div>
       <div class="invoice-export-controls">
         ${showFormat ? `
@@ -5602,7 +6752,10 @@ function openInvoiceCustomerExportDialog(
           <legend>تفعيل الخصم</legend>
           <div class="invoice-discount-option">
             <button type="button" data-invoice-discount-mode="amount" aria-pressed="false">خصم مبلغ</button>
-            <label class="invoice-discount-value"><input id="invoice-discount-amount" type="number" min="0.01" max="${data.total}" step="0.01" inputmode="decimal" aria-label="قيمة الخصم بال$" disabled><span>$</span></label>
+            <label class="invoice-discount-value"><input id="invoice-discount-amount" type="number" min="0.01" max="${Math.max(data.totalsByCurrency.USD || 0, data.totalsByCurrency.SECONDARY || 0)}" step="0.01" inputmode="decimal" aria-label="قيمة الخصم" disabled><select id="invoice-discount-currency" aria-label="عملة الخصم" disabled>
+              ${(['USD', 'SECONDARY'] as const).filter((currencyCode) => data.totalsByCurrency[currencyCode] !== undefined).map((currencyCode) =>
+    `<option value="${currencyCode}">${escapeHtml(invoiceCurrencyLabel(currencyCode))}</option>`).join('')}
+            </select></label>
           </div>
           <div class="invoice-discount-option">
             <button type="button" data-invoice-discount-mode="percentage" aria-pressed="false">خصم مئوي</button>
@@ -5642,6 +6795,7 @@ function openInvoiceCustomerExportDialog(
   const customerPickerButton = backdrop.querySelector<HTMLButtonElement>('.invoice-customer-picker-trigger')
   const percentageInput = backdrop.querySelector<HTMLInputElement>('#invoice-discount-percentage')
   const amountInput = backdrop.querySelector<HTMLInputElement>('#invoice-discount-amount')
+  const discountCurrencySelect = backdrop.querySelector<HTMLSelectElement>('#invoice-discount-currency')
   const exportNoteInput = backdrop.querySelector<HTMLTextAreaElement>('#invoice-export-note')
   const customerIdentityWarning = backdrop.querySelector<HTMLElement>('[data-invoice-customer-warning]')
   const numberLabel = backdrop.querySelector<HTMLElement>('.invoice-export-number')!
@@ -5702,6 +6856,7 @@ function openInvoiceCustomerExportDialog(
     activeDiscountMode = data.discount.mode
     if (data.discount.mode === 'percentage' && percentageInput) percentageInput.value = String(data.discount.value)
     else if (data.discount.mode === 'amount' && amountInput) amountInput.value = String(data.discount.value)
+    if (discountCurrencySelect) discountCurrencySelect.value = data.discount.currencyCode || 'USD'
   }
 
   const getActiveDiscount = (): InvoiceDiscount | null => {
@@ -5711,10 +6866,20 @@ function openInvoiceCustomerExportDialog(
     if (!input || !input.value.trim()) return null
     const value = Number(input.value)
     if (!Number.isFinite(value) || value <= 0) return null
-    const discountValue = activeDiscountMode === 'percentage' ? Math.min(value, 100) : Math.min(value, data.total)
-    const rawAmount = activeDiscountMode === 'percentage' ? data.total * discountValue / 100 : discountValue
-    const amount = Number(Math.min(data.total, rawAmount).toFixed(2))
-    return amount > 0 ? { mode: activeDiscountMode, value: discountValue, amount } : null
+    const currencyCode = activeDiscountMode === 'amount'
+      ? parseCurrencyCode(discountCurrencySelect?.value)
+      : 'USD'
+    const grossForCurrency = data.totalsByCurrency[currencyCode] || 0
+    const discountValue = activeDiscountMode === 'percentage'
+      ? Math.min(value, 100)
+      : Math.min(value, grossForCurrency)
+    const amount = activeDiscountMode === 'percentage'
+      ? Number(((data.totalsByCurrency.USD || 0) * discountValue / 100).toFixed(2))
+      : Number(discountValue.toFixed(2))
+    const discount = { mode: activeDiscountMode, value: discountValue, amount, currencyCode }
+    return getCurrencyAmountsTotal(getInvoiceDiscountTotals(data.totalsByCurrency, discount)) > 0
+      ? discount
+      : null
   }
   const renderDiscountSummary = () => {
     const discount = getActiveDiscount()
@@ -5725,15 +6890,34 @@ function openInvoiceCustomerExportDialog(
     })
     if (percentageInput) percentageInput.disabled = activeDiscountMode !== 'percentage'
     if (amountInput) amountInput.disabled = activeDiscountMode !== 'amount'
-    const netTotal = data.total - (discount?.amount || 0)
+    if (discountCurrencySelect) discountCurrencySelect.disabled = activeDiscountMode !== 'amount'
+    const discountAmounts = getInvoiceDiscountTotals(data.totalsByCurrency, discount)
+    const netTotals: CurrencyAmounts = {}
+    for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+      netTotals[currencyCode] = Math.max(
+        0,
+        (data.totalsByCurrency[currencyCode] || 0) - (discountAmounts[currencyCode] || 0),
+      )
+    }
     totalLabel.textContent = discount ? 'الإجمالي قبل الخصم' : 'إجمالي الفاتورة'
     summary.classList.toggle('has-discount', Boolean(discount))
     discountCard.hidden = !discount
     finalCard.hidden = !discount
-    totalBefore.textContent = formatAmount(data.total)
-    discountTotal.textContent = formatAmount(discount?.amount || 0)
-    totalAfter.textContent = formatAmount(netTotal)
-    discountLabel.textContent = discount?.mode === 'percentage' ? `قيمة الخصم (${discount.value}%)` : 'قيمة الخصم'
+    totalBefore.textContent = formatCurrencyAmounts(data.totalsByCurrency, {
+      secondaryCurrencyName: data.secondaryCurrencyNameAtIssue,
+      secondaryCurrencySymbol: data.secondaryCurrencySymbolAtIssue,
+    })
+    discountTotal.textContent = formatCurrencyAmounts(discountAmounts, {
+      secondaryCurrencyName: data.secondaryCurrencyNameAtIssue,
+      secondaryCurrencySymbol: data.secondaryCurrencySymbolAtIssue,
+    })
+    totalAfter.textContent = formatCurrencyAmounts(netTotals, {
+      secondaryCurrencyName: data.secondaryCurrencyNameAtIssue,
+      secondaryCurrencySymbol: data.secondaryCurrencySymbolAtIssue,
+    })
+    discountLabel.textContent = discount?.mode === 'percentage'
+      ? `الخصم (${discount.value}%)`
+      : `قيمة الخصم${discount ? ` · ${invoiceCurrencyLabel(discount.currencyCode)}` : ''}`
   }
   const getFormatLabel = () => {
     const selectedFormat = formatInputs.find((input) => input.checked)?.value
@@ -5757,13 +6941,28 @@ function openInvoiceCustomerExportDialog(
       return false
     }
     const discount = getActiveDiscount()
-    const netTotal = data.total - (discount?.amount || 0)
+    const discounts = getInvoiceDiscountTotals(data.totalsByCurrency, discount)
+    const netTotals: CurrencyAmounts = {}
+    for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+      netTotals[currencyCode] = Math.max(
+        0,
+        (data.totalsByCurrency[currencyCode] || 0) - (discounts[currencyCode] || 0),
+      )
+    }
     const carriedPayments = context?.payments ? context.payments.map((payment) => ({ ...payment })) : null
     if (carriedPayments) {
-      const paidTotal = carriedPayments.reduce((sum, payment) => sum + (Number.isFinite(payment.amount) ? payment.amount : 0), 0)
-      if (paidTotal - netTotal > 0.00001) {
+      const paidTotals: CurrencyAmounts = {}
+      carriedPayments.forEach((payment) => addCurrencyAmount(
+        paidTotals,
+        payment.allocationCurrencyCode || 'USD',
+        Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
+      ))
+      const overpaidCurrency = (['USD', 'SECONDARY'] as const).find((currencyCode) =>
+        (paidTotals[currencyCode] || 0) - (netTotals[currencyCode] || 0) > 0.00001,
+      )
+      if (overpaidCurrency) {
         if (notifyInvalid) {
-          showToast(`إجمالي الدفعات المسجلة (${money(paidTotal)} $) أكبر من صافي الفاتورة (${money(netTotal)} $). عدّل الخصم/الإجمالي بما يتوافق مع الدفعات.`)
+          showToast(`الدفعات المخصصة لعملة ${invoiceCurrencyLabel(overpaidCurrency)} تتجاوز صافي الفاتورة بهذه العملة. عدّل الخصم أو التخصيص قبل المتابعة.`)
         }
         return false
       }
@@ -5779,9 +6978,8 @@ function openInvoiceCustomerExportDialog(
       data.discount = discount
       if (carriedPayments) {
         data.payments = carriedPayments
-        const paidTotal = carriedPayments.reduce((sum, payment) => sum + (Number.isFinite(payment.amount) ? payment.amount : 0), 0)
         const lastPayment = carriedPayments[carriedPayments.length - 1]
-        data.upfrontPayment = lastPayment ? lastPayment.amount : (paidTotal > 0 ? paidTotal : null)
+        data.upfrontPayment = lastPayment ? lastPayment.amount : null
         data.upfrontPaymentDate = lastPayment?.date || data.upfrontPaymentDate
       } else {
         data.upfrontPayment = null
@@ -6015,7 +7213,18 @@ function openInvoiceCustomerExportDialog(
   })
   amountInput?.addEventListener('input', () => {
     const value = Number(amountInput.value)
-    if (Number.isFinite(value) && value > data.total) amountInput.value = String(data.total)
+    const currencyCode = parseCurrencyCode(discountCurrencySelect?.value)
+    const maximum = data.totalsByCurrency[currencyCode] || 0
+    amountInput.max = String(maximum)
+    if (Number.isFinite(value) && value > maximum) amountInput.value = String(maximum)
+    renderDiscountSummary()
+    invalidatePreview()
+  })
+  discountCurrencySelect?.addEventListener('change', () => {
+    const maximum = data.totalsByCurrency[parseCurrencyCode(discountCurrencySelect.value)] || 0
+    amountInput!.max = String(maximum)
+    const value = Number(amountInput!.value)
+    if (Number.isFinite(value) && value > maximum) amountInput!.value = String(maximum)
     renderDiscountSummary()
     invalidatePreview()
   })
@@ -6318,7 +7527,10 @@ function renderExportDialog(options?: {
     ? options.sourceRecord.rootInvoiceNumber || options.sourceRecord.invoiceNumber
     : ''
   const selected = new Set<string>()
-  const exportPrices = new Map(workServices.map((service) => [service.id, service.price]))
+  const exportPrices = new Map(workServices.map((service) => [
+    service.id,
+    invoicePriceInUsd(service) ?? service.price,
+  ]))
   const modified = new Set<string>()
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
@@ -6358,7 +7570,7 @@ function renderExportDialog(options?: {
     price: string
     unit: string
     unitCode: ServiceUnit | null
-    currencyCode: string
+    currencyCode: CurrencyCode
   }
   const invoiceItems: InvoiceItem[] = []
   let nextInvoiceItemId = 1
@@ -6373,7 +7585,7 @@ function renderExportDialog(options?: {
         price: String(row.unitPrice),
         unit: row.unit,
         unitCode: null as ServiceUnit | null,
-        currencyCode: 'USD',
+        currencyCode: row.currencyCode || 'USD',
       }))
     sourceItems.forEach((item, index) => {
       const itemId = getInvoiceEditableItemId(item, index)
@@ -6392,13 +7604,32 @@ function renderExportDialog(options?: {
     })
   }
   let exportDialogOpening = false
-  const invoiceCurrencyName = invoiceCurrencyLabel
+  const invoiceSecondaryCurrencyMatchesSource = !options?.sourceRecord?.secondaryCurrencyNameAtIssue
+    || (
+      options.sourceRecord.secondaryCurrencyNameAtIssue === settings.secondaryCurrencyName
+      && options.sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
+    )
+  const secondaryCurrencyAvailableForInvoice = settings.secondaryCurrencyEnabled
+    && isSecondaryCurrencyConfigured()
+    && invoiceSecondaryCurrencyMatchesSource
+  const invoiceRateAtEditor = isSecondaryCurrencyConfigured() && invoiceSecondaryCurrencyMatchesSource
+    ? settings.exchangeRate
+    : (options?.sourceRecord?.exchangeRateAtIssue ?? null)
+  const invoiceSecondaryNameAtEditor = options?.sourceRecord?.secondaryCurrencyNameAtIssue || settings.secondaryCurrencyName
+  const invoiceSecondarySymbolAtEditor = options?.sourceRecord?.secondaryCurrencySymbolAtIssue || settings.secondaryCurrencySymbol
+  const invoiceCurrencyName = (currencyCode: string) => currencyCode === 'SECONDARY' && options?.sourceRecord
+    ? invoiceCurrencyLabelWithSnapshot(
+      currencyCode,
+      options.sourceRecord.secondaryCurrencyNameAtIssue,
+      options.sourceRecord.secondaryCurrencySymbolAtIssue,
+    )
+    : invoiceCurrencyLabel(currencyCode)
   const renderInvoice = () => {
     const sortedServices = [...workServices].sort((a, b) => a.name.localeCompare(b.name, 'ar'))
     invoicePanel.innerHTML = `
       <div class="invoice-workspace">
         <div class="invoice-items">
-          ${invoiceItems.map(({ id, custom, name, notes, quantity, price, unit }, index) => `
+          ${invoiceItems.map(({ id, custom, name, notes, quantity, price, unit, currencyCode }, index) => `
             <article class="invoice-service-card" data-invoice-item="${id}">
               <span class="service-order invoice-card-order" aria-label="ترتيب الخدمة ${index + 1} في الفاتورة">${index + 1}</span>
               <div class="invoice-card-header">
@@ -6429,7 +7660,14 @@ function renderExportDialog(options?: {
                   <span class="invoice-price-heading">سعر الوحدة</span>
                   <span class="invoice-price-row">
                     <input class="invoice-price-input" type="number" min="0" step="any" inputmode="decimal" data-invoice-price="${id}" value="${escapeHtml(price)}" placeholder="السعر" aria-label="سعر الوحدة">
-                    <span class="invoice-currency-cell">دولار</span>
+                    ${custom
+                      ? `<select class="invoice-currency-cell" data-invoice-currency="${id}" aria-label="عملة سعر الخدمة">
+                          <option value="USD" ${currencyCode === 'USD' ? 'selected' : ''}>USD ($)</option>
+                          ${secondaryCurrencyAvailableForInvoice || currencyCode === 'SECONDARY'
+                            ? `<option value="SECONDARY" ${currencyCode === 'SECONDARY' ? 'selected' : ''}>${escapeHtml(invoiceCurrencyName('SECONDARY'))}</option>`
+                            : ''}
+                        </select>`
+                      : `<span class="invoice-currency-cell">${escapeHtml(invoiceCurrencyName(currencyCode))}</span>`}
                   </span>
                 </label>
               </div>
@@ -6460,14 +7698,17 @@ function renderExportDialog(options?: {
             </button>
             <div class="invoice-picker-options" role="listbox" aria-label="الخدمات المسجلة">
               ${sortedServices.map((service) => {
-                const usdPrice = invoicePriceInUsd(service)
+                const isCurrencyAvailable = service.currencyCode === 'USD'
+                  || secondaryCurrencyAvailableForInvoice
                 return `
-                <button class="invoice-service-option" type="button" role="option" data-invoice-choice="${escapeHtml(service.id)}" ${usdPrice === null ? 'disabled' : ''}>
+                <button class="invoice-service-option" type="button" role="option" data-invoice-choice="${escapeHtml(service.id)}" ${isCurrencyAvailable ? '' : 'disabled'}>
                   <span class="invoice-option-details">
                     <strong>${escapeHtml(service.name)}</strong>
                     <small>${escapeHtml(serviceUnitLabel(service.unit))}</small>
                   </span>
-                  <strong class="invoice-option-price">${usdPrice === null ? 'يلزم سعر الصرف' : `${money(usdPrice)} $`}</strong>
+                  <strong class="invoice-option-price">${isCurrencyAvailable
+                    ? escapeHtml(formatCurrencyAmount(service.price, service.currencyCode))
+                    : 'فعّل العملة الثانوية أولًا'}</strong>
                 </button>`
               }).join('')}
             </div>
@@ -6508,7 +7749,7 @@ function renderExportDialog(options?: {
     element.style.fontSize = `${Math.floor(min * 10) / 10}px`
   }
   const updateInvoiceTotals = () => {
-    const totals = new Map<string, number>()
+    const totals: CurrencyAmounts = {}
     invoiceItems.forEach(({ id, name, unit, quantity, price, currencyCode }) => {
       const card = invoicePanel.querySelector<HTMLElement>(`[data-invoice-item="${id}"]`)
       const totalElement = card?.querySelector<HTMLElement>('[data-invoice-total]')
@@ -6553,20 +7794,46 @@ function renderExportDialog(options?: {
         if (calculationElement) calculationElement.textContent = 'أدخل سعرًا صحيحًا غير سالب'
         return
       }
-      if (totalElement) totalElement.textContent = `${money(lineTotal)} ${invoiceCurrencyName(currencyCode)}`
+      const equivalentCode: CurrencyCode = currencyCode === 'USD' ? 'SECONDARY' : 'USD'
+      const equivalentAmount = settings.showDualCurrencyDocuments && invoiceRateAtEditor
+        ? convertCurrencyAmount(lineTotal, currencyCode, equivalentCode, invoiceRateAtEditor)
+        : null
+      const lineEquivalent = equivalentAmount === null
+        ? null
+        : formatCurrencyAmount(
+          equivalentAmount,
+          equivalentCode,
+          invoiceSecondaryNameAtEditor,
+          invoiceSecondarySymbolAtEditor,
+        )
+      if (totalElement) {
+        totalElement.innerHTML = `${money(lineTotal)} ${escapeHtml(invoiceCurrencyName(currencyCode))}${lineEquivalent
+          ? `<small class="invoice-secondary-equivalent">≈ ${escapeHtml(lineEquivalent)}</small>`
+          : ''}`
+      }
       if (calculationElement) {
         calculationElement.textContent = `${money(numericQuantity)} × ${money(numericPrice)} = ${money(lineTotal)} ${invoiceCurrencyName(currencyCode)}`
       }
-      totals.set(currencyCode, (totals.get(currencyCode) ?? 0) + lineTotal)
+      addCurrencyAmount(totals, currencyCode, lineTotal)
     })
     const netElement = invoicePanel.querySelector<HTMLElement>('[data-invoice-net]')
     if (netElement) {
-      netElement.innerHTML = totals.size
-        ? [...totals].map(([currencyCode, total]) => {
+      netElement.innerHTML = Object.keys(totals).length
+        ? (['USD', 'SECONDARY'] as const).filter((currencyCode) => totals[currencyCode] !== undefined).map((currencyCode) => {
+          const total = totals[currencyCode] || 0
           const currencyLabel = escapeHtml(invoiceCurrencyName(currencyCode))
-          const secondaryTotal = currencyCode === 'USD' && isSecondaryCurrencyConfigured()
-            ? `<small>${escapeHtml(formatSecondaryCurrency(total * settings.exchangeRate))}</small>`
-            : ''
+          const equivalentCode: CurrencyCode = currencyCode === 'USD' ? 'SECONDARY' : 'USD'
+          const equivalentAmount = settings.showDualCurrencyDocuments && invoiceRateAtEditor
+            ? convertCurrencyAmount(total, currencyCode, equivalentCode, invoiceRateAtEditor)
+            : null
+          const secondaryTotal = equivalentAmount === null
+            ? ''
+            : `<small>${escapeHtml(formatCurrencyAmount(
+              equivalentAmount,
+              equivalentCode,
+              invoiceSecondaryNameAtEditor,
+              invoiceSecondarySymbolAtEditor,
+            ))}</small>`
           return `<span>${money(total)} ${currencyLabel}</span>${secondaryTotal}`
         }).join('')
         : '—'
@@ -6581,9 +7848,12 @@ function renderExportDialog(options?: {
           amount: item.quantity.trim() && item.price.trim()
             ? Number(item.quantity) * Number(item.price)
             : null,
+          currencyCode: item.currencyCode,
         })))
-      unitTotals.innerHTML = displayedQuantities.map(({ unit, quantity, amount }) =>
-        `<li>${invoiceQuantity(quantity)} ${escapeHtml(unit)} = ${amount === null ? 'قيمة غير مكتملة' : `${money(amount)} $`}</li>`).join('')
+      unitTotals.innerHTML = displayedQuantities.map(({ unit, quantity, amount, currencyCode }) =>
+        `<li>${invoiceQuantity(quantity)} ${escapeHtml(unit)} = ${amount === null
+          ? 'قيمة غير مكتملة'
+          : `${money(amount)} ${escapeHtml(invoiceCurrencyName(currencyCode))}`}</li>`).join('')
       fitInvoiceSummaryText(unitTotals, 12, 4)
     }
   }
@@ -6593,7 +7863,7 @@ function renderExportDialog(options?: {
       return null
     }
     const rows: InvoiceExportRow[] = []
-    let invoiceTotal = 0
+    const totalsByCurrency: CurrencyAmounts = {}
     for (const item of invoiceItems) {
       const name = item.name.trim()
       const unit = item.unit.trim()
@@ -6627,24 +7897,26 @@ function renderExportDialog(options?: {
         return null
       }
       const lineTotal = quantity * unitPrice
-      if (!Number.isFinite(lineTotal) || !Number.isFinite(invoiceTotal + lineTotal)) {
+      if (!Number.isFinite(lineTotal) || !Number.isFinite((totalsByCurrency[item.currencyCode] || 0) + lineTotal)) {
         showToast('إجمالي الفاتورة يتجاوز القيمة التي يمكن حسابها.')
         return null
       }
-      const row: InvoiceExportRow = { name, notes, quantity, unit, unitPrice, total: lineTotal }
+      const row: InvoiceExportRow = { name, notes, quantity, unit, unitPrice, total: lineTotal, currencyCode: item.currencyCode }
       rows.push(row)
-      invoiceTotal += lineTotal
+      addCurrencyAmount(totalsByCurrency, item.currencyCode, lineTotal)
     }
     const now = new Date()
     const exportDate = formatInvoiceDateTime(now)
     return {
       rows,
-      unitTotals: aggregateInvoiceQuantities(rows.map(({ unit, quantity, total }) => ({
+      unitTotals: aggregateInvoiceQuantities(rows.map(({ unit, quantity, total, currencyCode }) => ({
         unit,
         quantity,
         amount: total,
+        currencyCode,
       }))),
-      total: invoiceTotal,
+      total: totalsByCurrency.USD || 0,
+      totalsByCurrency,
       invoiceNumber: '',
       discount: null,
       exportFormat: 'image-high',
@@ -6659,6 +7931,9 @@ function renderExportDialog(options?: {
       upfrontPayment: null,
       upfrontPaymentDate: '',
       exportNote: '',
+      exchangeRateAtIssue: isSecondaryCurrencyConfigured() ? settings.exchangeRate : null,
+      secondaryCurrencyNameAtIssue: isSecondaryCurrencyConfigured() ? settings.secondaryCurrencyName : '',
+      secondaryCurrencySymbolAtIssue: isSecondaryCurrencyConfigured() ? settings.secondaryCurrencySymbol : '',
     }
   }
   const renderList = () => {
@@ -6666,11 +7941,10 @@ function renderExportDialog(options?: {
     list.innerHTML = sorted.map((service) => {
       const checked = selected.has(service.id)
       const exportPrice = exportPrices.get(service.id) ?? service.price
-      const isModified = modified.has(service.id) && exportPrice !== service.price
-      const secondaryExportPrice = isSecondaryCurrencyConfigured()
-        ? service.currencyCode === 'USD'
-          ? exportPrice * settings.exchangeRate
-          : exportPrice
+      const originalExportPrice = invoicePriceInUsd(service) ?? service.price
+      const isModified = modified.has(service.id) && exportPrice !== originalExportPrice
+      const secondaryExportPrice = settings.showDualCurrencyDocuments && isSecondaryCurrencyConfigured()
+        ? exportPrice * settings.exchangeRate
         : null
       const selectedOrder = checked
         ? [...selected].map((id) => sorted.findIndex((item) => item.id === id)).filter((position) => position >= 0).sort((a, b) => a - b).indexOf(sorted.findIndex((item) => item.id === service.id)) + 1
@@ -6726,7 +8000,7 @@ function renderExportDialog(options?: {
         const value = Number(input.value)
         if (!service || !Number.isFinite(value) || value < 0) return
         exportPrices.set(id, value)
-        if (value !== service.price) modified.add(id)
+        if (value !== (invoicePriceInUsd(service) ?? service.price)) modified.add(id)
         else modified.delete(id)
         const secondaryPrice = input.closest<HTMLElement>('.export-service-row')?.querySelector<HTMLElement>('.export-secondary-price')
         if (secondaryPrice && isSecondaryCurrencyConfigured()) {
@@ -6737,7 +8011,7 @@ function renderExportDialog(options?: {
         const row = input.closest<HTMLElement>('.export-service-row')
         const notice = row?.querySelector<HTMLElement>('.export-price-modified')
         if (notice) notice.remove()
-        if (value !== service.price) {
+        if (value !== (invoicePriceInUsd(service) ?? service.price)) {
           row?.insertAdjacentHTML('beforeend', '<span class="export-price-modified">معدّل</span>')
         }
       })
@@ -6800,6 +8074,33 @@ function renderExportDialog(options?: {
       updateInvoiceTotals()
     }
   })
+  invoicePanel.addEventListener('change', (event) => {
+    if (!(event.target instanceof HTMLSelectElement) || !event.target.matches('[data-invoice-currency]')) return
+    const select = event.target
+    const itemId = Number(select.dataset.invoiceCurrency)
+    const item = invoiceItems.find((line) => line.id === itemId)
+    if (!item) return
+    const nextCurrency = parseCurrencyCode(select.value)
+    if (nextCurrency === item.currencyCode) return
+    if (nextCurrency === 'SECONDARY' && !secondaryCurrencyAvailableForInvoice && item.currencyCode !== 'SECONDARY') {
+      select.value = item.currencyCode
+      showToast('لا يمكن إضافة عملة ثانوية مختلفة إلى تصحيح هذه الفاتورة. استخدم عملة الإصدار الأصلية.')
+      return
+    }
+    if (item.price.trim()) {
+      const currentPrice = Number(item.price)
+      const converted = convertCurrencyAmount(currentPrice, item.currencyCode, nextCurrency, settings.exchangeRate)
+      if (converted === null) {
+        select.value = item.currencyCode
+        showToast('لا يمكن تحويل السعر دون سعر صرف صالح. أدخل سعر الوحدة بعد ضبط العملة.')
+        return
+      }
+      item.price = String(converted)
+      showToast(`تم تحويل السعر وفق سعر الصرف الحالي وحُفظ في الفاتورة بعملة ${invoiceCurrencyName(nextCurrency)}.`)
+    }
+    item.currencyCode = nextCurrency
+    renderInvoice()
+  })
   invoicePanel.addEventListener('click', (event) => {
     if (!(event.target instanceof Element)) return
     const exportButton = event.target.closest<HTMLButtonElement>('[data-invoice-export]')
@@ -6833,6 +8134,14 @@ function renderExportDialog(options?: {
           data.responsibleTeacherName = sourceRecord.responsibleTeacherName || accountProfile.name
           data.discount = sourceRecord.discount ? { ...sourceRecord.discount } : null
           data.exportFormat = sourceRecord.exportFormat
+          const hasSecondaryInvoiceRows = data.rows.some((row) => row.currencyCode === 'SECONDARY')
+          data.exchangeRateAtIssue = hasSecondaryInvoiceRows && isSecondaryCurrencyConfigured()
+            ? settings.exchangeRate
+            : sourceRecord.exchangeRateAtIssue
+          data.secondaryCurrencyNameAtIssue = sourceRecord.secondaryCurrencyNameAtIssue
+            || (hasSecondaryInvoiceRows ? settings.secondaryCurrencyName : '')
+          data.secondaryCurrencySymbolAtIssue = sourceRecord.secondaryCurrencySymbolAtIssue
+            || (hasSecondaryInvoiceRows ? settings.secondaryCurrencySymbol : '')
         }
         if (savePayments && savePayments.length) {
           const lastPayment = savePayments[savePayments.length - 1]
@@ -6856,10 +8165,20 @@ function renderExportDialog(options?: {
           currencyCode,
         }))
         if (sourceRecord) {
-          const paidTotal = getInvoicePaidTotal(sourceRecord)
-          const correctionNet = data.total - (sourceRecord.discount?.amount || 0)
-          if (options?.correction && paidTotal - correctionNet > 0.00001) {
-            showToast(`لا يمكن حفظ التصحيح لأن إجمالي الدفعات المسجلة (${money(paidTotal)} $) أكبر من صافي الفاتورة بعد التعديل (${money(Math.max(0, correctionNet))} $). عدّل البنود/الأسعار أو قلّل الدفعات أولًا.`)
+          const paidTotals = getInvoicePaidTotals(sourceRecord)
+          const correctionNet = getInvoiceDiscountTotals(data.totalsByCurrency, sourceRecord.discount)
+          const correctionNetByCurrency: CurrencyAmounts = {}
+          for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+            correctionNetByCurrency[currencyCode] = Math.max(
+              0,
+              (data.totalsByCurrency[currencyCode] || 0) - (correctionNet[currencyCode] || 0),
+            )
+          }
+          const overpaidCurrency = (['USD', 'SECONDARY'] as const).find((currencyCode) =>
+            (paidTotals[currencyCode] || 0) - (correctionNetByCurrency[currencyCode] || 0) > 0.00001,
+          )
+          if (options?.correction && overpaidCurrency) {
+            showToast(`لا يمكن حفظ التصحيح لأن الدفعات المخصصة لعملة ${invoiceCurrencyName(overpaidCurrency)} تتجاوز صافي الفاتورة بهذه العملة. عدّل البنود أو قلّل الدفعات أولًا.`)
             exportDialogOpening = false
             if (exportButton.isConnected) exportButton.disabled = false
             return
@@ -6942,9 +8261,11 @@ function renderExportDialog(options?: {
     if (serviceOption) {
       const service = workServices.find((item) => item.id === serviceOption.dataset.invoiceChoice)
       if (!service) return
-      const usdPrice = invoicePriceInUsd(service)
-      if (usdPrice === null) {
-        showToast('أدخل سعر الصرف لتحويل سعر الخدمة إلى ال$.')
+      if (service.currencyCode === 'SECONDARY'
+        && !secondaryCurrencyAvailableForInvoice) {
+        showToast(options?.sourceRecord
+          ? 'لا يمكن إضافة عملة ثانوية مختلفة إلى تصحيح هذه الفاتورة. استخدم عملة الإصدار الأصلية.'
+          : 'فعّل العملة الثانوية واضبط اسمها ورمزها قبل إضافة هذه الخدمة.')
         return
       }
       const itemId = nextInvoiceItemId++
@@ -6954,10 +8275,10 @@ function renderExportDialog(options?: {
         name: service.name,
         notes: '',
         quantity: '',
-        price: String(usdPrice),
+        price: String(service.price),
         unit: serviceUnitLabel(service.unit),
         unitCode: service.unit,
-        currencyCode: 'USD',
+        currencyCode: service.currencyCode,
       })
       renderInvoice()
       return

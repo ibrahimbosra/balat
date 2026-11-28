@@ -214,6 +214,53 @@ select option { background: #fff; color: var(--ink); font-weight: 700; }
 }
 .custom-select-option:hover { background: #edf8f6; color: var(--teal); }
 .custom-select-option.is-selected { background: #e3f1ef; color: var(--teal); }
+.currency-select-trigger { min-height: 64px; }
+.currency-select-current { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.currency-select-symbol,
+.currency-option-symbol {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  place-items: center;
+  border: 1px solid #cce5e1;
+  border-radius: 12px;
+  background: #edf8f6;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 900;
+}
+.currency-select-current-copy,
+.currency-option-copy { display: grid; min-width: 0; gap: 2px; }
+.currency-select-current-copy .custom-select-value { font-size: 13px; font-weight: 800; }
+.currency-select-current-copy small,
+.currency-option-copy small { color: var(--muted); font-size: 10px; font-weight: 600; }
+.currency-select-menu { top: calc(100% + 6px); gap: 6px; border-radius: 16px; padding: 10px; }
+.currency-select-heading { margin: 2px 8px 4px; color: var(--muted); font-size: 11px; font-weight: 700; }
+.currency-select-option {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 20px;
+  min-height: 62px;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 9px 10px;
+}
+.currency-option-copy strong { font-size: 12px; font-weight: 800; }
+.currency-option-check {
+  width: 18px;
+  height: 18px;
+  color: var(--teal);
+  opacity: 0;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+  fill: none;
+}
+.currency-select-option.is-selected { border-color: #b7d9d4; background: #e3f1ef; }
+.currency-select-option.is-selected .currency-option-check { opacity: 1; }
 .custom-select-more {
   width: 100%;
   min-height: 38px;
@@ -373,9 +420,14 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+.invoice-export-summary .invoice-secondary-equivalent {
+  font-size: 8px;
+  font-weight: 600;
+}
 .service-details {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
   width: 100%;
   margin-top: 4px;
@@ -394,36 +446,33 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
   line-height: 1.45;
 }
 .service-unit {
+  flex: 1;
   color: var(--muted);
   font-size: 11px;
   font-weight: 800;
 }
 .service-price-cell {
-  display: grid;
-  gap: 3px;
-  align-content: center;
+  flex: 1;
+  flex-direction: column;
   border-color: rgba(0,125,121,.18);
   background: #edf8f6;
   color: var(--teal);
   font-size: 13px;
   font-weight: 800;
 }
-.service-price-label {
+.service-price-equivalent {
   color: var(--muted);
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .service-price {
   color: var(--teal);
   font-size: 14px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
-.service-secondary-currency-cell {
-  border-color: rgba(209,145,57,.24);
-  background: #fff8e8;
-}
-.service-secondary-currency-cell .service-price { color: #a66a17; }
 .service-description {
   margin: 0 0 6px;
   color: var(--muted);
@@ -768,6 +817,14 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
   padding: 4px 8px;
   font-size: 10px;
 }
+.account-invoice-rate {
+  display: block;
+  margin: -3px 0 7px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .account-invoice-financials {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -789,6 +846,18 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
   color: var(--ink);
   font-size: 12px;
 }
+.account-currency-equivalent,
+.invoice-secondary-equivalent,
+.invoice-metric-equivalent {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.invoice-line-total .invoice-secondary-equivalent { font-size: 9px; }
 .account-invoice-payments {
   display: grid;
   gap: 3px;
@@ -892,6 +961,28 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
   min-height: 44px;
   padding: 10px 12px;
   font-size: 13px;
+}
+.account-export-currency {
+  display: grid;
+  gap: 7px;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #f8faf9;
+  padding: 12px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+.account-export-currency select {
+  min-height: 44px;
+  padding: 9px 12px;
+}
+.account-export-currency small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.7;
 }
 .account-export-note-field {
   display: grid;
@@ -1196,6 +1287,38 @@ body.dark-mode .export-services-note { color: #ff9b9b; }
   transform: translateX(-21px);
   box-shadow: 0 2px 6px rgba(0,125,121,.24);
 }
+.secondary-currency-preferences {
+  margin: 18px 0 20px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-soft, #f7f9fa);
+}
+.secondary-currency-preferences h3 {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 15px;
+}
+.secondary-currency-preferences > p {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.secondary-currency-preferences .switch-row {
+  gap: 14px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+body.dark-mode .secondary-currency-preferences {
+  border-color: #2b3b49;
+  background: #18232d;
+}
+body.dark-mode .secondary-currency-preferences h3 { color: #e6edf3; }
+body.dark-mode .secondary-currency-preferences > p { color: #aab8c5; }
+body.dark-mode .account-currency-equivalent,
+body.dark-mode .invoice-secondary-equivalent,
+body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
 .hidden { display: none !important; }
 [hidden] { display: none !important; }
 .settings-tabs, .export-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin: -5px 0 20px; padding-bottom: 8px; }
@@ -1210,6 +1333,7 @@ body.dark-mode .export-services-note { color: #ff9b9b; }
 #currency-fields { display: grid; gap: 12px; margin: 12px 0; }
 #currency-fields label { font-size: 12px; }
 #currency-fields small { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.currency-fields-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .settings-form { display: grid; gap: 12px; }
 .settings-section { display: grid; gap: 14px; border: 1px solid var(--line); border-radius: 15px; background: #fff; padding: 16px; }
 .settings-section-heading { display: grid; gap: 4px; }
@@ -2218,6 +2342,11 @@ body.dark-mode .export-services-note { color: #ff9b9b; }
   width: 100%;
   min-width: 0;
 }
+.invoice-discount-option:first-child .invoice-discount-value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
 .invoice-discount-value input {
   box-sizing: border-box;
   width: 100%;
@@ -2243,6 +2372,19 @@ body.dark-mode .export-services-note { color: #ff9b9b; }
   -webkit-appearance: none;
 }
 .invoice-discount-value input:disabled { background: #f3f6f7; color: var(--muted); }
+.invoice-discount-value select {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  padding: 5px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.invoice-discount-value select:disabled { background: #f3f6f7; color: var(--muted); }
 .invoice-discount-value span {
   position: absolute;
   top: 50%;
@@ -2641,6 +2783,17 @@ body.dark-mode .custom-select-menu { box-shadow: 0 16px 32px rgba(0,0,0,.32); }
 body.dark-mode .custom-select-option { color: #e6edf3; }
 body.dark-mode .custom-select-option:hover { background: #253b43; color: #7de0d3; }
 body.dark-mode .custom-select-option.is-selected { background: #193b3a; color: #7de0d3; }
+body.dark-mode .currency-select-symbol,
+body.dark-mode .currency-option-symbol {
+  border-color: #355a58;
+  background: #193b3a;
+  color: #7de0d3;
+}
+body.dark-mode .currency-select-current-copy small,
+body.dark-mode .currency-option-copy small,
+body.dark-mode .currency-select-heading { color: #aab8c5; }
+body.dark-mode .currency-select-option.is-selected { border-color: #3d7773; background: #193b3a; color: #7de0d3; }
+body.dark-mode .currency-option-check { color: #7de0d3; }
 body.dark-mode .export-price-adjust {
   border-color: #35505f;
   background: #253441;
@@ -2692,6 +2845,7 @@ body.dark-mode .account-statement-summary > div.is-due { border-color: #684b2d; 
 body.dark-mode .account-statement-section-head h3,
 body.dark-mode .account-invoice-head strong,
 body.dark-mode .account-invoice-financials strong { color: #e6edf3; }
+body.dark-mode .account-invoice-rate { color: #9aabb8; }
 body.dark-mode .account-statement-modal > .account-statement-actions {
   border-top-color: #2b3b49;
   background: #18232d;
@@ -2702,6 +2856,7 @@ body.dark-mode .account-statement-empty { border-color: #2b3b49; background: #20
 body.dark-mode .account-payment-dot { border-color: #18232d; }
 body.dark-mode .account-payment-timeline::before { background: #3d7773; }
 body.dark-mode .account-export-workshops label,
+body.dark-mode .account-export-currency,
 body.dark-mode .account-export-note-field,
 body.dark-mode .account-export-preview { border-color: #2b3b49; background: #18232d; }
 body.dark-mode .account-export-preview-frame { border-color: #2b3b49; background: #101921; }
@@ -2756,13 +2911,7 @@ body.dark-mode .service-price-cell {
   background: #193b3a;
   color: #7de0d3;
 }
-body.dark-mode .service-price-label { color: #aab8c5; }
 body.dark-mode .service-price { color: #7de0d3; }
-body.dark-mode .service-secondary-currency-cell {
-  border-color: #76582a;
-  background: #30291c;
-}
-body.dark-mode .service-secondary-currency-cell .service-price { color: #e6b85c; }
 body.dark-mode .empty-state {
   border-color: #2b3b49;
   background: #18232d !important;
@@ -2979,6 +3128,15 @@ body.dark-mode .invoice-discount-option > button.is-active {
   color: #fff;
 }
 body.dark-mode .invoice-customer-export-dialog .invoice-discount-value input:disabled {
+  background: #202d37;
+  color: #718096;
+}
+body.dark-mode .invoice-customer-export-dialog .invoice-discount-value select {
+  border-color: #2b3b49;
+  background: #111b24;
+  color: #e6edf3;
+}
+body.dark-mode .invoice-customer-export-dialog .invoice-discount-value select:disabled {
   background: #202d37;
   color: #718096;
 }
