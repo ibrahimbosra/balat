@@ -42,6 +42,8 @@ svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-lineca
 .auth-copy { margin: 0 0 34px; color: var(--muted); font-size: 14px; text-align: center; }
 .auth-header { margin: -6px 0 16px; text-align: center; }
 .auth-header h2 { margin: 0; color: var(--ink); font-size: clamp(22px,4vw,30px); }
+body.dark-mode .auth-header h2 { color: #e6edf3; }
+body.dark-mode .auth-page .text-button { color: #7de0d3; }
 .install-app-cta {
   display: grid;
   grid-template-columns: 44px minmax(0,1fr) auto;
