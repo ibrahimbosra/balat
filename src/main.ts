@@ -1001,6 +1001,13 @@ function getMainSearchQuery() {
   return document.querySelector<HTMLInputElement>('#main-search')?.value.trim().toLocaleLowerCase('ar') || ''
 }
 
+function normalizeInvoiceSearchDigits(value: string) {
+  return value.replace(/[٠-٩۰-۹]/g, (digit) => {
+    const code = digit.charCodeAt(0)
+    return String.fromCharCode(48 + code - (code >= 0x06f0 ? 0x06f0 : 0x0660))
+  })
+}
+
 function updateServicesShell() {
   if (activeMainSection !== 'services') return
   const list = document.querySelector<HTMLElement>('#services-shell-list')
@@ -2540,7 +2547,7 @@ function renderInvoicesSection() {
   const content = document.querySelector<HTMLElement>('#main-section-content')
   const titleGroup = document.querySelector<HTMLElement>('#main-section-title-group')
   if (!content || !titleGroup) return
-  const search = getMainSearchQuery()
+  const search = normalizeInvoiceSearchDigits(getMainSearchQuery())
   const activeStatusFilter: InvoiceStatusFilter = search ? 'all' : invoiceStatusFilter
   const matchingRoots = [...invoiceRecords]
     .filter((record) => record.rootId === record.id)
@@ -2548,7 +2555,7 @@ function renderInvoicesSection() {
     .filter((record) => {
       const versions = getInvoiceRootVersions(record.rootId)
       const latest = versions[versions.length - 1] || record
-      return [
+      return normalizeInvoiceSearchDigits([
         record.invoiceNumber,
         record.rootInvoiceNumber,
         latest.invoiceNumber,
@@ -2557,7 +2564,7 @@ function renderInvoicesSection() {
         latest.customerPhone,
         latest.workshopName,
         latest.workshopName ? `ورشة ${latest.workshopName}` : '',
-      ].join(' ').toLocaleLowerCase('ar').includes(search)
+      ].join(' ').toLocaleLowerCase('ar')).includes(search)
     })
   const roots = matchingRoots.filter((record) => {
     if (activeStatusFilter === 'all') return true
@@ -3817,6 +3824,7 @@ function renderServiceEditor(existing?: WorkService) {
 
 function renderSettings() {
   if (!currentUser) return
+  const opener = document.querySelector<HTMLButtonElement>('#open-settings')
   const element = modal(`
     <button class="modal-close" aria-label="إغلاق">${svg('close')}</button>
     <p class="eyebrow">إعدادات التطبيق</p>
@@ -3828,7 +3836,41 @@ function renderSettings() {
       <button role="tab" aria-selected="false" data-settings-tab="backup">نسخ احتياطي</button>
     </div>
     <div id="settings-content"></div>`)
-  element.querySelector('.modal-close')!.addEventListener('click', () => element.remove())
+  const dialog = element.querySelector<HTMLElement>('.modal')!
+  dialog.setAttribute('role', 'dialog')
+  dialog.setAttribute('aria-modal', 'true')
+  dialog.setAttribute('aria-label', 'إعدادات التطبيق')
+  const closeSettings = () => {
+    element.remove()
+    opener?.focus()
+  }
+  element.querySelector('.modal-close')!.addEventListener('click', closeSettings)
+  element.addEventListener('click', (event) => {
+    if (event.target === element) closeSettings()
+  }, true)
+  element.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeSettings()
+      return
+    }
+    if (event.key !== 'Tab') return
+    const focusable = [...dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((item) => item.getClientRects().length > 0 && getComputedStyle(item).visibility !== 'hidden')
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    if (!first || !last) {
+      event.preventDefault()
+    } else if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault()
+      first.focus()
+    }
+  })
+  element.querySelector<HTMLButtonElement>('.modal-close')!.focus()
   const content = element.querySelector<HTMLElement>('#settings-content')!
   const renderTab = (tab: 'currency' | 'system' | 'backup' | 'preferences' | 'account') => {
     element.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((button) => {
@@ -3836,7 +3878,7 @@ function renderSettings() {
       button.classList.toggle('active', selected)
       button.setAttribute('aria-selected', String(selected))
     })
-    if (tab === 'currency') renderCurrencySettings(content, element)
+    if (tab === 'currency') renderCurrencySettings(content, closeSettings)
     if (tab === 'system') renderSystemSettings(content)
     if (tab === 'backup') renderBackupSettings(content)
     if (tab === 'preferences') renderPreferencesSettings(content)
@@ -4362,7 +4404,7 @@ function accountPasswordError(error: unknown): string {
   return friendlyError(error)
 }
 
-function renderCurrencySettings(content: HTMLElement, element: HTMLElement) {
+function renderCurrencySettings(content: HTMLElement, closeSettings: () => void) {
   content.innerHTML = `
     <h2>العملة</h2>
     <label class="switch-row"><span>تفعيل العملة الثانوية</span><input id="secondary-currency-enabled" type="checkbox" ${settings.secondaryCurrencyEnabled ? 'checked' : ''}><i></i></label>
@@ -4435,7 +4477,7 @@ function renderCurrencySettings(content: HTMLElement, element: HTMLElement) {
         localCurrencyName: deleteField(),
       }, { merge: true })
       renderActiveSection()
-      element.remove()
+      closeSettings()
     } catch (saveError) {
       error.textContent = friendlyError(saveError)
     }

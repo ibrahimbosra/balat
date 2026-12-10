@@ -992,7 +992,8 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
 }
 .account-export-currency select {
   min-height: 44px;
-  padding: 9px 12px;
+  padding: 9px 8px 9px 28px;
+  background-position: 19px 50%, 13px 50%;
 }
 .account-export-currency small {
   color: var(--muted);
@@ -1278,8 +1279,17 @@ body.dark-mode .export-services-note { color: #ff9b9b; }
 .modal-close:hover { border-color: #b5d9d4; background: #edf8f6; color: var(--teal); transform: translateY(-1px); }
 .modal-close:focus-visible { outline: 3px solid rgba(0,125,121,.22); outline-offset: 2px; }
 .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.switch-row { display: flex; align-items: center; justify-content: space-between; margin: 5px 0 19px; font-weight: 700; }
-.switch-row input { display: none; }
+.switch-row { position: relative; display: flex; align-items: center; justify-content: space-between; margin: 5px 0 19px; font-weight: 700; }
+.switch-row input {
+  position: absolute;
+  inset-inline-end: 0;
+  width: 46px;
+  height: 27px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switch-row input:focus-visible + i { outline: 3px solid var(--teal); outline-offset: 3px; }
 .switch-row i { position: relative; width: 46px; height: 27px; border-radius: 20px; background: #dce4e7; }
 .switch-row i::after { position: absolute; top: 3px; right: 3px; width: 21px; height: 21px; border-radius: 50%; background: #fff; content: ''; transition: transform .2s; }
 .switch-row input:checked + i { background: var(--teal); }
@@ -2789,6 +2799,7 @@ body.dark-mode select {
   background-size: 6px 6px, 6px 6px;
   background-repeat: no-repeat;
 }
+body.dark-mode .account-export-currency select { background-position: 19px 50%, 13px 50%; }
 body.dark-mode select:hover { border-color: #3d7773; background-color: #162631; }
 body.dark-mode select option { background: #18232d; color: #e6edf3; }
 body.dark-mode .custom-select-trigger,
@@ -2876,6 +2887,9 @@ body.dark-mode .account-export-currency,
 body.dark-mode .account-export-note-field,
 body.dark-mode .account-export-preview { border-color: #2b3b49; background: #18232d; }
 body.dark-mode .account-export-preview-frame { border-color: #2b3b49; background: #101921; }
+body.dark-mode .account-export-preview-head strong,
+body.dark-mode .empty-state h2 { color: #e6edf3; }
+body.dark-mode .switch-row input:focus-visible + i { outline-color: #7de0d3; }
 body.dark-mode .account-export-confirmation > .account-statement-actions {
   border-top-color: #2b3b49;
   background: #18232d;
