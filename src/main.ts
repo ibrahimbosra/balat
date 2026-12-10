@@ -7759,7 +7759,7 @@ function renderExportDialog(options?: {
       const trimmedPrice = price.trim()
       const numericPrice = trimmedPrice ? Number(trimmedPrice) : null
       const lineTotal = numericQuantity !== null && numericPrice !== null
-        ? numericQuantity * numericPrice
+        ? Number((numericQuantity * numericPrice).toFixed(2))
         : Number.NaN
       const isComplete = Boolean(name.trim() && unit.trim())
         && numericQuantity !== null
@@ -7812,7 +7812,7 @@ function renderExportDialog(options?: {
           : ''}`
       }
       if (calculationElement) {
-        calculationElement.textContent = `${money(numericQuantity)} × ${money(numericPrice)} = ${money(lineTotal)} ${invoiceCurrencyName(currencyCode)}`
+        calculationElement.textContent = `${invoiceQuantity(numericQuantity)} × ${money(numericPrice)} = ${money(lineTotal)} ${invoiceCurrencyName(currencyCode)}`
       }
       addCurrencyAmount(totals, currencyCode, lineTotal)
     })
@@ -7896,7 +7896,7 @@ function renderExportDialog(options?: {
         showToast('تحقق من إدخال كمية وسعر صحيحين غير سالبين.')
         return null
       }
-      const lineTotal = quantity * unitPrice
+      const lineTotal = Number((quantity * unitPrice).toFixed(2))
       if (!Number.isFinite(lineTotal) || !Number.isFinite((totalsByCurrency[item.currencyCode] || 0) + lineTotal)) {
         showToast('إجمالي الفاتورة يتجاوز القيمة التي يمكن حسابها.')
         return null

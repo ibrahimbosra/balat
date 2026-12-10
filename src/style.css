@@ -162,6 +162,20 @@ select {
 select:hover { border-color: #9bcac5; background-color: #fbfefd; }
 select:focus { background-color: #fff; }
 select option { background: #fff; color: var(--ink); font-weight: 700; }
+#invoice-payment-form select[name="currencyCode"],
+#invoice-payment-form select[name="allocationCurrencyCode"] {
+  background-position: 19px 50%, 13px 50%;
+  padding-left: 28px;
+  padding-right: 8px;
+}
+#invoice-payment-form select[name="allocationCurrencyCode"] {
+  font-size: 12px;
+}
+@media (max-width: 350px) {
+  #invoice-payment-form select[name="allocationCurrencyCode"] {
+    font-size: 10px;
+  }
+}
 .custom-select-field { position: relative; display: grid; gap: 7px; direction: rtl; }
 .custom-select-label-title { color: var(--ink); font-size: 13px; font-weight: 700; }
 .custom-select-trigger {
