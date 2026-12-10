@@ -120,6 +120,7 @@ type InvoicePayment = {
   secondaryCurrencySymbolAtPayment: string
   allocationCurrencyCode: CurrencyCode
   allocatedAmount: number
+  roundingAdjustment?: number
   date: string
   note: string
   createdAt: string
@@ -270,6 +271,10 @@ const money = (value: number) =>
   Number.isFinite(value)
     ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value)
     : '—'
+const formatLocalDateInput = (date = new Date()) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+const formatUsdPlainAmount = (value: number) =>
+  `${money(value)} ${Math.abs(value - 1) < 0.00001 ? 'دولار' : 'دولارات'}`
 export const USD_CURRENCY_SYMBOL = '$'
 export const formatUsdAmount = (value: number) => `${money(value)} ${USD_CURRENCY_SYMBOL}`
 const invoiceQuantity = (value: number) =>
@@ -683,6 +688,11 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
         && item.allocatedAmount >= 0
         ? item.allocatedAmount
         : (typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : 0),
+      roundingAdjustment: typeof item.roundingAdjustment === 'number'
+        && Number.isFinite(item.roundingAdjustment)
+        && item.roundingAdjustment > 0
+        ? Number(item.roundingAdjustment.toFixed(2))
+        : 0,
       date: typeof item.date === 'string' ? item.date : '',
       note: typeof item.note === 'string' ? item.note : '',
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
@@ -700,6 +710,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
         secondaryCurrencySymbolAtPayment: '',
         allocationCurrencyCode: 'USD',
         allocatedAmount: upfrontAmount,
+        roundingAdjustment: 0,
         date: upfrontDate,
         note: '',
         createdAt: '',
@@ -1018,15 +1029,8 @@ function updateServicesShell() {
     .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
   list.innerHTML = visible.length ? visible.map((service, index) => {
     const priceLabel = service.currencyCode === 'USD'
-      ? formatUsdAmount(service.price)
+      ? formatUsdPlainAmount(service.price)
       : formatSecondaryCurrency(service.price)
-    const equivalent = !isSecondaryCurrencyConfigured()
-      ? null
-      : service.currencyCode === 'USD' && settings.showSecondaryForUsdServices
-        ? formatSecondaryCurrency(service.price * settings.exchangeRate)
-        : service.currencyCode !== 'USD' && settings.showUsdForSecondaryServices
-          ? formatUsdAmount(service.price / settings.exchangeRate)
-          : null
     return `
       <article class="service-row">
         <span class="service-order" aria-label="رقم الخدمة ${index + 1}">${index + 1}</span>
@@ -1037,7 +1041,6 @@ function updateServicesShell() {
             <span class="service-unit">${escapeHtml(serviceUnitLabel(service.unit))}</span>
             <span class="service-price-cell">
               <strong class="service-price">${escapeHtml(priceLabel)}</strong>
-              ${equivalent ? `<small class="service-price-equivalent">≈ ${escapeHtml(equivalent)}</small>` : ''}
             </span>
           </span>
         </button>
@@ -1884,7 +1887,7 @@ async function exportCustomerAccountStatementA4(
       first.context.fillStyle = muted
       first.context.font = '600 10px Cairo, sans-serif'
       first.context.fillText(
-        'المكافئات محوّلة بسعر الصرف المحفوظ لكل عملية، والرصيد المتبقي محسوب على سعر إصدار الفاتورة.',
+        'إجمالي الفاتورة بسعر الإصدار، والدفعات بأسعار قبضها المسجلة، والرصيد الفعلي من أرصدة وتسويات الفواتير.',
         561,
         314,
         960,
@@ -3053,7 +3056,8 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
         <input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required placeholder="0.00">
         <small data-payment-limit></small>
       </label>
-      <label>تاريخ الدفعة<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <button type="button" class="secondary-button" id="pay-full-invoice-balance">تسديد كامل</button>
+      <label>تاريخ الدفعة<input name="date" type="date" value="${formatLocalDateInput()}"></label>
       <label>ملاحظة<textarea name="note" maxlength="200" rows="2" placeholder="ملاحظة اختيارية"></textarea></label>
       <p class="modal-note">سيتم تسجيل الدفعة في سجل الفاتورة دون تصدير ملف. يمكنك تصدير الفاتورة لاحقًا من زر «تصدير».</p>
       <p class="modal-error" id="invoice-payment-error"></p>
@@ -3077,11 +3081,14 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
   const exchangeRateInput = form.querySelector<HTMLInputElement>('input[name="exchangeRate"]')
   const exchangeRateField = form.querySelector<HTMLElement>('[data-payment-rate-field]')
   const limitLabel = form.querySelector<HTMLElement>('[data-payment-limit]')!
+  const fullPaymentButton = form.querySelector<HTMLButtonElement>('#pay-full-invoice-balance')!
+  let fullSettlement = false
   const getRate = () => {
     const enteredRate = Number(exchangeRateInput?.value)
     return Number.isFinite(enteredRate) && enteredRate > 0 ? enteredRate : null
   }
   const updatePaymentLimit = () => {
+    fullSettlement = false
     const receiveCode = parseCurrencyCode(receiveCurrencySelect.value)
     const allocationCode = parseCurrencyCode(allocationCurrencySelect.value)
     const crossCurrency = receiveCode !== allocationCode
@@ -3106,8 +3113,27 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
   receiveCurrencySelect.addEventListener('change', updatePaymentLimit)
   allocationCurrencySelect.addEventListener('change', updatePaymentLimit)
   exchangeRateInput?.addEventListener('input', updatePaymentLimit)
+  amountInput.addEventListener('input', () => { fullSettlement = false })
+  fullPaymentButton.addEventListener('click', () => {
+    const receiveCode = parseCurrencyCode(receiveCurrencySelect.value)
+    const allocationCode = parseCurrencyCode(allocationCurrencySelect.value)
+    const crossCurrency = receiveCode !== allocationCode
+    const maxReceived = convertCurrencyAmount(
+      remaining[allocationCode] || 0,
+      allocationCode,
+      receiveCode,
+      crossCurrency ? getRate() : getRate(),
+    )
+    if (maxReceived === null) {
+      error.textContent = 'أدخل سعر صرف صالحًا قبل تسديد الرصيد بالكامل.'
+      return
+    }
+    amountInput.value = String(Number(maxReceived.toFixed(2)))
+    fullSettlement = true
+    error.textContent = ''
+  })
   dateInput.addEventListener('change', () => {
-    if (dateInput.value !== new Date().toISOString().slice(0, 10) && exchangeRateInput) {
+    if (dateInput.value !== formatLocalDateInput() && exchangeRateInput) {
       exchangeRateInput.value = ''
       updatePaymentLimit()
     }
@@ -3146,7 +3172,10 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
       error.textContent = `مبلغ التسوية يتجاوز الرصيد المتبقي بعملة ${invoiceCurrencyLabelWithSnapshot(allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)} (${formatCurrencyAmount(remainingAmount, allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)}).`
       return
     }
-    const paymentDate = dateInput.value || new Date().toISOString().slice(0, 10)
+    const roundingAdjustment = fullSettlement
+      ? Number(Math.max(0, remainingAmount - allocatedAmount).toFixed(2))
+      : 0
+    const paymentDate = dateInput.value || formatLocalDateInput()
     const note = noteInput.value.trim()
     const payments = [...sourceRecord.payments.map((payment) => ({ ...payment })), {
       amount: Number(amount.toFixed(2)),
@@ -3168,6 +3197,7 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
             : '')),
       allocationCurrencyCode,
       allocatedAmount,
+      roundingAdjustment,
       date: paymentDate,
       note,
       createdAt: new Date().toISOString(),
@@ -3208,11 +3238,17 @@ async function saveInvoicePaymentsSnapshot(sourceRecord: InvoiceRecord, payments
   const ownerId = dataUserId
   const netTotals = getInvoiceNetTotals(sourceRecord)
   const paidTotals: CurrencyAmounts = {}
-  payments.forEach((payment) => addCurrencyAmount(
-    paidTotals,
-    payment.allocationCurrencyCode || 'USD',
-    Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
-  ))
+  payments.forEach((payment) => {
+    const allocationCode = payment.allocationCurrencyCode || 'USD'
+    addCurrencyAmount(
+      paidTotals,
+      allocationCode,
+      Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
+    )
+    if (Number.isFinite(payment.roundingAdjustment) && (payment.roundingAdjustment || 0) > 0) {
+      addCurrencyAmount(paidTotals, allocationCode, Number(payment.roundingAdjustment))
+    }
+  })
   const overpaidCurrency = (['USD', 'SECONDARY'] as const).find((currencyCode) =>
     (paidTotals[currencyCode] || 0) - (netTotals[currencyCode] || 0) > 0.00001,
   )
@@ -3228,6 +3264,7 @@ async function saveInvoicePaymentsSnapshot(sourceRecord: InvoiceRecord, payments
     ...payment,
     amount: Number((Number.isFinite(payment.amount) ? payment.amount : 0).toFixed(2)),
     allocatedAmount: Number((Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount).toFixed(2)),
+    roundingAdjustment: Number((Number.isFinite(payment.roundingAdjustment ?? 0) ? (payment.roundingAdjustment ?? 0) : 0).toFixed(2)),
     date: payment.date || '',
     note: (payment.note || '').trim(),
     createdAt: payment.createdAt || '',
@@ -3264,6 +3301,13 @@ function renderEditInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentInde
       item.allocationCurrencyCode || 'USD',
       Number.isFinite(item.allocatedAmount) ? item.allocatedAmount : item.amount,
     )
+    if (Number.isFinite(item.roundingAdjustment) && (item.roundingAdjustment || 0) > 0) {
+      addCurrencyAmount(
+        otherPaid,
+        item.allocationCurrencyCode || 'USD',
+        Number(item.roundingAdjustment),
+      )
+    }
   })
   const allocationRemaining = Math.max(
     0,
@@ -3364,11 +3408,33 @@ function renderEditInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentInde
     }
     const date = (form.querySelector<HTMLInputElement>('input[name="date"]')!).value || ''
     const note = (form.querySelector<HTMLTextAreaElement>('textarea[name="note"]')!).value.trim()
+    const hadRoundingAdjustment = (payment.roundingAdjustment || 0) > 0
+    const amountOrRateChanged = amount !== payment.amount
+      || (exchangeRateAtPayment ?? null) !== (payment.exchangeRateAtPayment ?? null)
+    let roundingAdjustment = hadRoundingAdjustment
+      ? Number(payment.roundingAdjustment)
+      : 0
+    if (amountOrRateChanged) {
+      const fullMaxReceived = convertCurrencyAmount(
+        allocationRemaining,
+        payment.allocationCurrencyCode,
+        payment.currencyCode,
+        exchangeRateAtPayment,
+      )
+      if (hadRoundingAdjustment
+        && fullMaxReceived !== null
+        && Math.abs(amount - Number(fullMaxReceived.toFixed(2))) <= 0.00001) {
+        roundingAdjustment = Number(Math.max(0, allocationRemaining - allocatedAmount).toFixed(2))
+      } else {
+        roundingAdjustment = 0
+      }
+    }
     const payments = sourceRecord.payments.map((item, index) => index === paymentIndex
       ? {
         ...item,
         amount: Number(amount.toFixed(2)),
         allocatedAmount,
+        roundingAdjustment,
         exchangeRateAtPayment,
         secondaryCurrencyNameAtPayment: item.secondaryCurrencyNameAtPayment
           || (exchangeRateAtPayment !== null
@@ -4417,7 +4483,7 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
       <small class="currency-exchange-help">عدد وحدات العملة الثانوية مقابل دولار أمريكي واحد.</small>
       <section class="secondary-currency-preferences" aria-labelledby="secondary-currency-preferences-title">
         <h3 id="secondary-currency-preferences-title">تفضيلات العملة الثانوية</h3>
-        <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. تُحسب الفواتير بالدولار، وتُعرض المقابلات الثانوية كتقديرات وفق سعر الصرف الحالي أو سعر الإصدار المحفوظ للفاتورة.</p>
+        <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. يمكن للفاتورة أن تحتوي مبالغ بالدولار وبالعملة الثانوية في آن واحد، ولكل عملة رصيدها الأصلي حسب مبالغ الفاتورة والدفعات والتسويات المرتبطة بها.</p>
         <label class="switch-row"><span>عرض المقابل بالعملة الثانوية للخدمات المسعرة بالدولار</span><input id="show-secondary-for-usd-services" type="checkbox" ${settings.showSecondaryForUsdServices ? 'checked' : ''}><i></i></label>
         <label class="switch-row"><span>عرض المقابل بالدولار للخدمات المسعرة بالعملة الثانوية</span><input id="show-usd-for-secondary-services" type="checkbox" ${settings.showUsdForSecondaryServices ? 'checked' : ''}><i></i></label>
         <label class="switch-row"><span>إظهار العملتين في الفواتير وكشوف الحساب وقوائم الخدمات المصدّرة</span><input id="show-dual-currency-documents" type="checkbox" ${settings.showDualCurrencyDocuments ? 'checked' : ''}><i></i></label>
@@ -4812,12 +4878,6 @@ async function getNextInvoiceNumber(ownerId: string): Promise<string> {
   return formatInvoiceNumber(nextNumber)
 }
 
-function invoicePriceInUsd(service: WorkService): number | null {
-  if (service.currencyCode === 'USD') return service.price
-  if (!isSecondaryCurrencyConfigured()) return null
-  return Number((service.price / settings.exchangeRate).toFixed(2))
-}
-
 function aggregateInvoiceQuantities(
   items: Iterable<{ unit: string; quantity: number; amount: number | null; currencyCode?: CurrencyCode }>,
 ): InvoiceUnitTotal[] {
@@ -4980,16 +5040,15 @@ async function exportServicesToImage(
     ])
     const width = 840
     const height = 1188
-    const showSecondaryPrices = settings.showDualCurrencyDocuments && isSecondaryCurrencyConfigured()
-    const pageSize = showSecondaryPrices ? 16 : 20
+    const pageSize = 20
     const tableTop = 232
     const headerHeight = 50
-    const rowHeight = showSecondaryPrices ? 48 : 40
+    const rowHeight = 40
     const tableLeft = 40
     const tableWidth = 760
     const pageCount = Math.ceil(rows.length / pageSize)
     const exportDateValue = new Date()
-    const exportDate = exportDateValue.toISOString().slice(0, 10)
+    const exportDate = formatLocalDateInput(exportDateValue)
     const dateDay = String(exportDateValue.getDate()).padStart(2, '0')
     const dateMonth = String(exportDateValue.getMonth() + 1).padStart(2, '0')
     const dateYear = String(exportDateValue.getFullYear())
@@ -5045,9 +5104,7 @@ async function exportServicesToImage(
       context.textAlign = 'center'
       context.font = '600 12px "Cairo", sans-serif'
       context.fillText(
-        showSecondaryPrices
-          ? 'تنويه: هذه قائمة بأسعار الخدمات وليست فاتورة؛ المقابل الثانوي تقديري بسعر الصرف الحالي.'
-          : 'تنويه: هذه قائمة بأسعار الخدمات، وليست فاتورةً عن أعمال منفذة.',
+        'تنويه: هذه قائمة بأسعار الخدمات، وليست فاتورةً عن أعمال منفذة.',
         width / 2,
         218,
         tableWidth,
@@ -5123,17 +5180,14 @@ async function exportServicesToImage(
         context.fillText(unitText, 260, y + 27)
 
         context.fillStyle = '#007d79'
-        context.font = showSecondaryPrices ? '800 15px "Cairo", sans-serif' : '800 18px "Cairo", sans-serif'
-        context.fillText(formatUsdAmount(exportPrice), 115, y + (showSecondaryPrices ? 18 : 27))
-        if (showSecondaryPrices) {
-          context.fillStyle = '#718096'
-          context.font = '700 11px "Cairo", sans-serif'
-          context.fillText(
-            `≈ ${money(exportPrice * settings.exchangeRate)} ${settings.secondaryCurrencySymbol}`,
-            115,
-            y + 35,
-          )
-        }
+        context.font = '800 18px "Cairo", sans-serif'
+        context.fillText(
+          service.currencyCode === 'USD'
+            ? formatUsdPlainAmount(exportPrice)
+            : formatSecondaryCurrency(exportPrice),
+          115,
+          y + 27,
+        )
       }
 
       const noteLines = exportNote && pageIndex === pageCount - 1
@@ -6232,7 +6286,11 @@ function getInvoiceRemainingTotals(record: InvoiceRecord): CurrencyAmounts {
   const paidTotals = getInvoicePaidTotals(record)
   const remaining: CurrencyAmounts = {}
   for (const currencyCode of ['USD', 'SECONDARY'] as const) {
-    const balance = Math.max(0, (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0))
+    const roundingTotal = record.payments.reduce((sum, payment) =>
+      sum + ((payment.allocationCurrencyCode || 'USD') === currencyCode
+        ? (Number.isFinite(payment.roundingAdjustment) ? Number(payment.roundingAdjustment) : 0)
+        : 0), 0)
+    const balance = Math.max(0, (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0) - roundingTotal)
     if (balance > 0 || netTotals[currencyCode] !== undefined) remaining[currencyCode] = Number(balance.toFixed(2))
   }
   return remaining
@@ -6435,6 +6493,7 @@ function paymentsSignature(record: InvoiceRecord): string {
     secondaryCurrencySymbolAtPayment: payment.secondaryCurrencySymbolAtPayment,
     allocationCurrencyCode: payment.allocationCurrencyCode,
     allocatedAmount: payment.allocatedAmount,
+    roundingAdjustment: payment.roundingAdjustment || 0,
     date: payment.date || '',
     note: payment.note || '',
   })))
@@ -7571,7 +7630,7 @@ function renderExportDialog(options?: {
   const selected = new Set<string>()
   const exportPrices = new Map(workServices.map((service) => [
     service.id,
-    invoicePriceInUsd(service) ?? service.price,
+    service.price,
   ]))
   const modified = new Set<string>()
   const element = modal(`
@@ -7983,11 +8042,8 @@ function renderExportDialog(options?: {
     list.innerHTML = sorted.map((service) => {
       const checked = selected.has(service.id)
       const exportPrice = exportPrices.get(service.id) ?? service.price
-      const originalExportPrice = invoicePriceInUsd(service) ?? service.price
+      const originalExportPrice = service.price
       const isModified = modified.has(service.id) && exportPrice !== originalExportPrice
-      const secondaryExportPrice = settings.showDualCurrencyDocuments && isSecondaryCurrencyConfigured()
-        ? exportPrice * settings.exchangeRate
-        : null
       const selectedOrder = checked
         ? [...selected].map((id) => sorted.findIndex((item) => item.id === id)).filter((position) => position >= 0).sort((a, b) => a - b).indexOf(sorted.findIndex((item) => item.id === service.id)) + 1
         : 0
@@ -8010,12 +8066,11 @@ function renderExportDialog(options?: {
             <span class="export-price-stepper">
               <button type="button" class="export-price-adjust export-price-increase" data-export-adjust="increase" data-service-id="${service.id}" aria-label="زيادة السعر ربع $" ${checked ? '' : 'disabled'}>▲</button>
               <span class="export-price-input-wrap">
-                <span class="export-price-dollar" aria-hidden="true">$</span>
+                <span class="export-price-dollar" aria-hidden="true">${service.currencyCode === 'USD' ? 'دولار' : escapeHtml(secondaryCurrencyLabel())}</span>
                 <input type="number" min="0" step="0.25" data-export-price="${service.id}" value="${exportPrice}" ${checked ? '' : 'disabled'}>
               </span>
               <button type="button" class="export-price-adjust export-price-decrease" data-export-adjust="decrease" data-service-id="${service.id}" aria-label="إنقاص السعر ربع $" ${checked ? '' : 'disabled'}>▼</button>
             </span>
-            ${secondaryExportPrice !== null ? `<span class="export-secondary-price">${escapeHtml(formatSecondaryCurrency(secondaryExportPrice))}</span>` : ''}
           </div>
           ${isModified ? '<span class="export-price-modified">معدّل</span>' : ''}
         </article>`
@@ -8042,18 +8097,13 @@ function renderExportDialog(options?: {
         const value = Number(input.value)
         if (!service || !Number.isFinite(value) || value < 0) return
         exportPrices.set(id, value)
-        if (value !== (invoicePriceInUsd(service) ?? service.price)) modified.add(id)
+        if (value !== service.price) modified.add(id)
         else modified.delete(id)
-        const secondaryPrice = input.closest<HTMLElement>('.export-service-row')?.querySelector<HTMLElement>('.export-secondary-price')
-        if (secondaryPrice && isSecondaryCurrencyConfigured()) {
-          const secondaryValue = service.currencyCode === 'USD' ? value * settings.exchangeRate : value
-          secondaryPrice.textContent = formatSecondaryCurrency(secondaryValue)
-        }
         summary.querySelector('[data-summary-modified] strong')!.textContent = String(modified.size)
         const row = input.closest<HTMLElement>('.export-service-row')
         const notice = row?.querySelector<HTMLElement>('.export-price-modified')
         if (notice) notice.remove()
-        if (value !== (invoicePriceInUsd(service) ?? service.price)) {
+        if (value !== service.price) {
           row?.insertAdjacentHTML('beforeend', '<span class="export-price-modified">معدّل</span>')
         }
       })
