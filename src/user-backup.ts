@@ -151,7 +151,7 @@ function normalizedSettings(value: unknown): BackupSettings {
     : 0
   const secondaryCurrencySymbol = typeof data.secondaryCurrencySymbol === 'string' && data.secondaryCurrencySymbol.trim()
     ? data.secondaryCurrencySymbol.trim().slice(0, 10)
-    : ''
+    : 'ل.س'
   const companyData = isRecord(data.companyProfile) ? data.companyProfile : {}
   const text = (value: unknown, maxLength: number) =>
     typeof value === 'string' ? value.slice(0, maxLength) : ''
@@ -172,13 +172,13 @@ function normalizedSettings(value: unknown): BackupSettings {
     secondaryCurrencySymbol,
     showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
       ? data.showSecondaryForUsdServices
-      : true,
+      : false,
     showUsdForSecondaryServices: typeof data.showUsdForSecondaryServices === 'boolean'
       ? data.showUsdForSecondaryServices
-      : true,
+      : false,
     showDualCurrencyDocuments: typeof data.showDualCurrencyDocuments === 'boolean'
       ? data.showDualCurrencyDocuments
-      : true,
+      : false,
     companyProfile: {
       name: text(companyData.name, 100),
       offerings: text(companyData.offerings, 300),

@@ -2221,7 +2221,8 @@ body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
 .invoice-export-summary .invoice-export-count-card,
 .invoice-export-summary .invoice-export-total-card { grid-column: span 3; }
 .invoice-export-summary.has-discount .invoice-export-discount-card,
-.invoice-export-summary.has-discount .invoice-export-final-card { grid-column: span 3; }
+.invoice-export-summary.has-discount .invoice-export-final-card,
+.invoice-export-summary .invoice-export-status-card { grid-column: span 3; }
 .invoice-export-summary > div[hidden] { display: none; }
 .invoice-export-summary span {
   color: var(--muted);
@@ -2245,6 +2246,18 @@ body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
   background: #e3f1ef;
 }
 .invoice-export-summary .invoice-export-final-card strong { color: var(--teal); }
+.invoice-export-summary .invoice-export-status-card.is-clear {
+  border: 2px solid #166534;
+  background: #ecfdf3;
+}
+.invoice-export-summary .invoice-export-status-card.is-clear span,
+.invoice-export-summary .invoice-export-status-card.is-clear strong { color: #166534; }
+.invoice-export-summary .invoice-export-status-card.is-due {
+  border: 2px solid #c62828;
+  background: #fff4e5;
+}
+.invoice-export-summary .invoice-export-status-card.is-due span,
+.invoice-export-summary .invoice-export-status-card.is-due strong { color: #c2410c; }
 .invoice-export-controls {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -2252,29 +2265,6 @@ body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
   gap: 8px;
   margin-top: 12px;
 }
-.invoice-share-panel {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  margin: 12px 0 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px;
-}
-.invoice-share-panel legend {
-  padding: 0 5px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 800;
-}
-.invoice-share-button { width: 100%; min-height: 42px; }
-.invoice-share-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-.invoice-share-button:disabled { opacity: .5; cursor: not-allowed; }
 .invoice-customer-identity-warning {
   margin: 8px 0 0;
   border: 1px solid #e6a3a0;
@@ -3181,9 +3171,6 @@ body.dark-mode .invoice-customer-fields > label input:disabled {
 body.dark-mode .invoice-export-format,
 body.dark-mode .invoice-discount-options,
 body.dark-mode .invoice-export-note-field { border-color: #2b3b49; }
-body.dark-mode .invoice-share-panel { border-color: #2b3b49; }
-body.dark-mode .invoice-share-panel legend { color: #e6edf3; }
-body.dark-mode .invoice-share-hint { color: #aab8c5; }
 body.dark-mode .invoice-export-format legend,
 body.dark-mode .invoice-discount-options legend,
 body.dark-mode .invoice-export-note-field legend,
