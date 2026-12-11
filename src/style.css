@@ -2686,9 +2686,10 @@ body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
 }
 .export-preview-wrap img {
   display: block;
-  width: auto;
+  width: 100%;
   max-width: 100%;
-  max-height: 100%;
+  height: auto;
+  max-height: none;
   margin: 0 auto;
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(32,48,68,.12);
@@ -2755,9 +2756,13 @@ body.dark-mode .invoice-metric-equivalent { color: #9fb0bf; }
   height: auto;
   min-height: 0;
   margin: 0;
+  overflow-y: auto;
 }
 .services-export-preview .export-preview-wrap img {
-  max-height: 100%;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: none;
 }
 .services-export-actions {
   position: sticky;

@@ -1093,7 +1093,7 @@ function getCustomerInvoiceSummaries() {
       }))
     summaries.set(customerId, {
       total: aggregateCurrencyBuckets(entries(getInvoiceNetTotals)),
-      paid: aggregateCurrencyBuckets(entries(getInvoicePaidTotals)),
+      paid: aggregateCurrencyBuckets(entries(getInvoiceSettledTotals)),
       remaining: aggregateCurrencyBuckets(entries(getInvoiceRemainingTotals)),
     })
   })
@@ -1296,7 +1296,7 @@ function renderCustomerAccountStatement(customer: Customer) {
             <div class="account-invoices-list">
               ${linkedInvoices.map((record) => {
                 const net = getInvoiceNetTotals(record)
-                const invoicePaid = getInvoicePaidTotals(record)
+                const invoicePaid = getInvoiceSettledTotals(record)
                 const invoiceRemaining = getInvoiceRemainingTotals(record)
                 const status = getInvoicePaymentStatus(record)
                 const issueExchangeRate = formatExchangeRate(
@@ -1997,7 +1997,7 @@ async function exportCustomerAccountStatementA4(
       const invoiceRemaining = getInvoiceRemainingTotals(record)
       const invoiceNet = getInvoiceNetTotals(record)
       const invoicePaid = reportCurrency === 'native'
-        ? getInvoicePaidTotals(record)
+        ? getInvoiceSettledTotals(record)
         : { [reportCurrency]: record.payments.reduce((sum, payment) => sum + (convertPayment(payment, reportCurrency) || 0), 0) }
       const invoiceValues = reportCurrency === 'native'
         ? [
@@ -2617,7 +2617,7 @@ function renderInvoicesSection() {
         const latest = versions[versions.length - 1] || record
         const status = getInvoicePaymentStatus(latest)
         const paymentsCount = latest.payments.length
-        const paid = getInvoicePaidTotals(latest)
+        const paid = getInvoiceSettledTotals(latest)
         const remaining = getInvoiceRemainingTotals(latest)
         const net = getInvoiceNetTotals(latest)
         const gross = getInvoiceGrossTotals(latest)
@@ -3545,6 +3545,7 @@ function renderInvoiceVersionsDialog(rootId: string) {
   const payments = latest.payments
   const paymentEntries = payments.map((payment, index) => ({ payment, index })).reverse()
   const paymentsTotal = getInvoicePaidTotals(latest)
+  const settledTotal = getInvoiceSettledTotals(latest)
   const remaining = getInvoiceRemainingTotals(latest)
   const status = getInvoicePaymentStatus(latest)
   const net = getInvoiceNetTotals(latest)
@@ -3583,6 +3584,10 @@ function renderInvoiceVersionsDialog(rootId: string) {
             <div class="invoice-financial-item">
               <span>المدفوع</span>
               <strong>${escapeHtml(formatCurrencyAmounts(paymentsTotal, currencyOptions))}</strong>
+            </div>
+            <div class="invoice-financial-item">
+              <span>المسدد من رصيد الفاتورة</span>
+              <strong>${escapeHtml(formatCurrencyAmounts(settledTotal, currencyOptions))}</strong>
             </div>
             <div class="invoice-financial-item is-remaining">
               <span>المتبقي</span>
@@ -5757,6 +5762,18 @@ function drawInvoiceSummary(
         payment.allocationCurrencyCode || 'USD',
         Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
       ))
+      const settledTotals: CurrencyAmounts = {}
+      exportPayments.forEach((payment) => {
+        const allocationCode = payment.allocationCurrencyCode || 'USD'
+        addCurrencyAmount(
+          settledTotals,
+          allocationCode,
+          Number.isFinite(payment.allocatedAmount) ? payment.allocatedAmount : payment.amount,
+        )
+        if ((payment.roundingAdjustment || 0) > 0) {
+          addCurrencyAmount(settledTotals, allocationCode, Number(payment.roundingAdjustment))
+        }
+      })
       remainingTotals = {}
       for (const currencyCode of ['USD', 'SECONDARY'] as const) {
         const roundingTotal = exportPayments.reduce((sum, payment) =>
@@ -5772,7 +5789,7 @@ function drawInvoiceSummary(
       summaryCards.push(
         {
           label: 'المسدد من رصيد الفاتورة',
-          value: formatCurrencyAmounts(paidTotals, currencyFormatOptions),
+          value: formatCurrencyAmounts(settledTotals, currencyFormatOptions),
           fill: '#e8f5f2',
           color: '#006e69',
         },
@@ -6298,6 +6315,20 @@ function getInvoicePaidTotals(record: InvoiceRecord): CurrencyAmounts {
     }
   }
   return totals
+}
+
+function getInvoiceSettledTotals(record: InvoiceRecord): CurrencyAmounts {
+  const settled = getInvoicePaidTotals(record)
+  for (const payment of record.payments) {
+    if ((payment.roundingAdjustment || 0) > 0) {
+      addCurrencyAmount(
+        settled,
+        payment.allocationCurrencyCode || 'USD',
+        Number(payment.roundingAdjustment),
+      )
+    }
+  }
+  return settled
 }
 
 function getInvoiceRemainingTotals(record: InvoiceRecord): CurrencyAmounts {
