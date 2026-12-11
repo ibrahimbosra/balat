@@ -17,7 +17,6 @@ export type BackupSettings = {
   exchangeRate: number
   darkMode: boolean
   secondaryCurrencySymbol: string
-  secondaryCurrencyName: string
   showSecondaryForUsdServices: boolean
   showUsdForSecondaryServices: boolean
   showDualCurrencyDocuments: boolean
@@ -121,7 +120,6 @@ const currentSettingsFields: (keyof BackupSettings)[] = [
   'exchangeRate',
   'darkMode',
   'secondaryCurrencySymbol',
-  'secondaryCurrencyName',
   'showSecondaryForUsdServices',
   'showUsdForSecondaryServices',
   'showDualCurrencyDocuments',
@@ -131,7 +129,6 @@ const previouslySupportedSettingsFields: (keyof BackupSettings)[] = [
   'exchangeRate',
   'darkMode',
   'secondaryCurrencySymbol',
-  'secondaryCurrencyName',
   'companyProfile',
   'measurementUnits',
 ]
@@ -155,9 +152,6 @@ function normalizedSettings(value: unknown): BackupSettings {
   const secondaryCurrencySymbol = typeof data.secondaryCurrencySymbol === 'string' && data.secondaryCurrencySymbol.trim()
     ? data.secondaryCurrencySymbol.trim().slice(0, 15)
     : ''
-  const secondaryCurrencyName = typeof data.secondaryCurrencyName === 'string' && data.secondaryCurrencyName.trim()
-    ? data.secondaryCurrencyName.trim().slice(0, 40)
-    : ''
   const companyData = isRecord(data.companyProfile) ? data.companyProfile : {}
   const text = (value: unknown, maxLength: number) =>
     typeof value === 'string' ? value.slice(0, maxLength) : ''
@@ -176,7 +170,6 @@ function normalizedSettings(value: unknown): BackupSettings {
     exchangeRate,
     darkMode: data.darkMode === true,
     secondaryCurrencySymbol,
-    secondaryCurrencyName,
     showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
       ? data.showSecondaryForUsdServices
       : true,
@@ -810,8 +803,7 @@ export async function prepareRestorePlan(
     targetSettingsCount: settingsFields.filter((field) =>
       currentOwnerData[field] !== undefined
       || (field === 'secondaryCurrencyEnabled' && currentOwnerData.syriaEnabled !== undefined)
-      || (field === 'secondaryCurrencySymbol' && currentOwnerData.localCurrencyCode !== undefined)
-      || (field === 'secondaryCurrencyName' && currentOwnerData.localCurrencyName !== undefined),
+      || (field === 'secondaryCurrencySymbol' && currentOwnerData.localCurrencyCode !== undefined),
     ).length,
     targetHasCloudinarySettings: targetCloudinary !== null,
     skippedProducts,

@@ -302,7 +302,7 @@ function safeSettings(value: unknown): AppSettings {
       : 0,
     darkMode: typeof data.darkMode === 'boolean' ? data.darkMode : true,
     secondaryCurrencySymbol: typeof data.secondaryCurrencySymbol === 'string' ? data.secondaryCurrencySymbol.trim().slice(0, 15) : '',
-    secondaryCurrencyName: typeof data.secondaryCurrencyName === 'string' ? data.secondaryCurrencyName.trim().slice(0, 40) : '',
+    secondaryCurrencyName: '',
     showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
       ? data.showSecondaryForUsdServices
       : true,
@@ -435,7 +435,8 @@ function loadCachedSettings(ownerId: string): AppSettings {
 }
 
 function saveCachedSettings(ownerId: string, value: AppSettings) {
-  localStorage.setItem(settingsKey(ownerId), JSON.stringify(value))
+  const { secondaryCurrencyName: _legacyName, ...settingsWithoutName } = value
+  localStorage.setItem(settingsKey(ownerId), JSON.stringify(settingsWithoutName))
 }
 
 function resolveDataUserId(user: User): string {
@@ -4475,7 +4476,6 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
     <h2>العملة</h2>
     <label class="switch-row"><span>تفعيل العملة الثانوية</span><input id="secondary-currency-enabled" type="checkbox" ${settings.secondaryCurrencyEnabled ? 'checked' : ''}><i></i></label>
     <div id="currency-fields" class="${settings.secondaryCurrencyEnabled ? '' : 'hidden'}">
-      <label>اسم العملة<input id="secondary-currency-name" type="text" maxlength="40" value="${escapeHtml(settings.secondaryCurrencyName)}" placeholder="مثال: الليرة السورية" required></label>
       <div class="currency-fields-row">
         <label>رمز العملة<input id="secondary-currency-symbol" type="text" maxlength="15" value="${escapeHtml(settings.secondaryCurrencySymbol)}" placeholder="مثال: ل.س" required></label>
         <label>سعر الصرف<input id="exchange-rate" type="number" min="0.000001" step="0.000001" value="${settings.exchangeRate || ''}" placeholder="أدخل سعر الصرف"></label>
@@ -4486,13 +4486,12 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
         <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. يمكن للفاتورة أن تحتوي مبالغ بالدولار وبالعملة الثانوية في آن واحد، ولكل عملة رصيدها الأصلي حسب مبالغ الفاتورة والدفعات والتسويات المرتبطة بها.</p>
         <label class="switch-row"><span>عرض المقابل بالعملة الثانوية للخدمات المسعرة بالدولار</span><input id="show-secondary-for-usd-services" type="checkbox" ${settings.showSecondaryForUsdServices ? 'checked' : ''}><i></i></label>
         <label class="switch-row"><span>عرض المقابل بالدولار للخدمات المسعرة بالعملة الثانوية</span><input id="show-usd-for-secondary-services" type="checkbox" ${settings.showUsdForSecondaryServices ? 'checked' : ''}><i></i></label>
-        <label class="switch-row"><span>إظهار العملتين في الفواتير وكشوف الحساب وقوائم الخدمات المصدّرة</span><input id="show-dual-currency-documents" type="checkbox" ${settings.showDualCurrencyDocuments ? 'checked' : ''}><i></i></label>
+        <label class="switch-row"><span>إظهار العملتين في الشاشات والتقارير التي تدعم العرض بالعملتين</span><input id="show-dual-currency-documents" type="checkbox" ${settings.showDualCurrencyDocuments ? 'checked' : ''}><i></i></label>
       </section>
     </div>
     <p class="modal-error" id="currency-error"></p>
     <button class="primary-button" id="save-currency">حفظ إعدادات العملة</button>`
   const enabled = content.querySelector<HTMLInputElement>('#secondary-currency-enabled')!
-  const currencyName = content.querySelector<HTMLInputElement>('#secondary-currency-name')!
   const currencySymbol = content.querySelector<HTMLInputElement>('#secondary-currency-symbol')!
   const exchangeRateInput = content.querySelector<HTMLInputElement>('#exchange-rate')!
   const showSecondaryForUsdServices = content.querySelector<HTMLInputElement>('#show-secondary-for-usd-services')!
@@ -4501,19 +4500,13 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
   const error = content.querySelector<HTMLElement>('#currency-error')!
   enabled.addEventListener('change', () =>
     content.querySelector('#currency-fields')!.classList.toggle('hidden', !enabled.checked))
-  const currencyInputs = [currencyName, currencySymbol, exchangeRateInput]
+  const currencyInputs = [currencySymbol, exchangeRateInput]
   currencyInputs.forEach((input) =>
     input.addEventListener('input', () => { error.textContent = '' }))
   content.querySelector('#save-currency')!.addEventListener('click', async () => {
     if (!currentUser) return
-    const name = currencyName.value.trim()
     const symbol = currencySymbol.value.trim()
     const exchangeRate = Number(exchangeRateInput.value)
-    if (enabled.checked && !name) {
-      error.textContent = 'أدخل اسم العملة الثانوية.'
-      currencyName.focus()
-      return
-    }
     if (enabled.checked && !symbol) {
       error.textContent = 'أدخل رمز العملة الثانوية.'
       currencySymbol.focus()
@@ -4527,7 +4520,7 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
     settings = {
       ...settings,
       secondaryCurrencyEnabled: enabled.checked,
-      secondaryCurrencyName: name,
+      secondaryCurrencyName: '',
       secondaryCurrencySymbol: symbol,
       exchangeRate: enabled.checked ? exchangeRate : settings.exchangeRate,
       showSecondaryForUsdServices: showSecondaryForUsdServices.checked,
@@ -4538,6 +4531,7 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
     try {
       await setDoc(doc(db, 'users', dataUserId), {
         ...settings,
+        secondaryCurrencyName: deleteField(),
         syriaEnabled: deleteField(),
         localCurrencyCode: deleteField(),
         localCurrencyName: deleteField(),
@@ -4558,7 +4552,12 @@ function renderSystemSettings(content: HTMLElement) {
     settings = { ...settings, darkMode: (event.currentTarget as HTMLInputElement).checked }
     applyTheme(settings.darkMode)
     saveCachedSettings(dataUserId, settings)
-    try { await setDoc(doc(db, 'users', dataUserId), settings, { merge: true }) } catch { /* Keep local state. */ }
+    try {
+      await setDoc(doc(db, 'users', dataUserId), {
+        ...settings,
+        secondaryCurrencyName: deleteField(),
+      }, { merge: true })
+    } catch { /* Keep local state. */ }
   })
 }
 
@@ -4581,7 +4580,6 @@ function renderBackupSettings(content: HTMLElement) {
         exchangeRate: settings.exchangeRate,
         darkMode: settings.darkMode,
         secondaryCurrencySymbol: settings.secondaryCurrencySymbol,
-        secondaryCurrencyName: settings.secondaryCurrencyName,
         showSecondaryForUsdServices: settings.showSecondaryForUsdServices,
         showUsdForSecondaryServices: settings.showUsdForSecondaryServices,
         showDualCurrencyDocuments: settings.showDualCurrencyDocuments,
@@ -4775,15 +4773,13 @@ function invoiceCurrencyLabel(currencyCode: string) {
 
 function invoiceCurrencyLabelWithSnapshot(
   currencyCode: string,
-  secondaryCurrencyName: string | undefined,
+  _secondaryCurrencyName: string | undefined,
   secondaryCurrencySymbol: string | undefined,
 ) {
   if (currencyCode === 'USD') return USD_CURRENCY_SYMBOL
   if (currencyCode === 'SECONDARY') {
-    const name = secondaryCurrencyName?.trim()
     const symbol = secondaryCurrencySymbol?.trim()
-    if (name && symbol) return `${name} (${symbol})`
-    return name || symbol || 'العملة الثانوية'
+    return symbol || 'العملة الثانوية'
   }
   return currencyCode
 }
@@ -8064,12 +8060,12 @@ function renderExportDialog(options?: {
           <div class="export-price-field">
             <span>سعر التصدير</span>
             <span class="export-price-stepper">
-              <button type="button" class="export-price-adjust export-price-increase" data-export-adjust="increase" data-service-id="${service.id}" aria-label="زيادة السعر ربع $" ${checked ? '' : 'disabled'}>▲</button>
+              <button type="button" class="export-price-adjust export-price-increase" data-export-adjust="increase" data-service-id="${service.id}" aria-label="زيادة السعر" ${checked ? '' : 'disabled'}>▲</button>
               <span class="export-price-input-wrap">
                 <span class="export-price-dollar" aria-hidden="true">${service.currencyCode === 'USD' ? 'دولار' : escapeHtml(secondaryCurrencyLabel())}</span>
-                <input type="number" min="0" step="0.25" data-export-price="${service.id}" value="${exportPrice}" ${checked ? '' : 'disabled'}>
+                <input type="number" min="0" step="${service.currencyCode === 'USD' ? '0.25' : '1'}" data-export-price="${service.id}" value="${exportPrice}" ${checked ? '' : 'disabled'}>
               </span>
-              <button type="button" class="export-price-adjust export-price-decrease" data-export-adjust="decrease" data-service-id="${service.id}" aria-label="إنقاص السعر ربع $" ${checked ? '' : 'disabled'}>▼</button>
+              <button type="button" class="export-price-adjust export-price-decrease" data-export-adjust="decrease" data-service-id="${service.id}" aria-label="إنقاص السعر" ${checked ? '' : 'disabled'}>▼</button>
             </span>
           </div>
           ${isModified ? '<span class="export-price-modified">معدّل</span>' : ''}
@@ -8114,11 +8110,13 @@ function renderExportDialog(options?: {
         const id = button.dataset.serviceId!
         const input = list.querySelector<HTMLInputElement>(`[data-export-price="${id}"]`)
         if (!input || input.disabled) return
+        const service = workServices.find((item) => item.id === id)
+        const step = service?.currencyCode === 'USD' ? 0.25 : 1
         const current = Number(input.value)
         const base = Number.isFinite(current) ? current : 0
         const next = button.dataset.exportAdjust === 'increase'
-          ? base + 0.25
-          : Math.max(0, base - 0.25)
+          ? base + step
+          : Math.max(0, base - step)
         input.value = String(next)
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
