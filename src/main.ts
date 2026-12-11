@@ -934,11 +934,11 @@ function renderAuth(
           <div class="auth-policy-consent">
             <input id="signup-policy-accepted" name="policyAccepted" type="checkbox" required>
             <label for="signup-policy-accepted">أوافق على</label>
-            <button class="auth-policy-link" id="auth-policy-link" type="button">سياسة الاستخدام</button>
+            <button class="auth-policy-link" id="auth-policy-link" type="button">سياسة الخصوصية وشروط الاستخدام</button>
           </div>` : `
           <div class="auth-policy-login">
             <span>للاطلاع على</span>
-            <button class="auth-policy-link" id="auth-policy-link" type="button">سياسة الاستخدام</button>
+            <button class="auth-policy-link" id="auth-policy-link" type="button">سياسة الخصوصية وشروط الاستخدام</button>
           </div>`}
         <p class="form-error">${escapeHtml(error)}</p>
         <button class="primary-button" type="submit">${signUp ? 'إنشاء الحساب' : 'تسجيل الدخول'}</button>
@@ -956,7 +956,7 @@ function renderAuth(
     const authForm = event.currentTarget as HTMLFormElement
     const form = new FormData(authForm)
     if (signUp && authForm.querySelector<HTMLInputElement>('#signup-policy-accepted')?.checked !== true) {
-      authForm.querySelector<HTMLElement>('.form-error')!.textContent = 'يجب الموافقة على سياسة الاستخدام لإنشاء الحساب.'
+      authForm.querySelector<HTMLElement>('.form-error')!.textContent = 'يجب الموافقة على سياسة الخصوصية وشروط الاستخدام لإنشاء الحساب.'
       return
     }
     const email = String(form.get('email')).trim()

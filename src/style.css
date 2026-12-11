@@ -113,10 +113,6 @@ body.dark-mode .auth-page .text-button { color: #7de0d3; }
 .privacy-policy-dialog { position: fixed; box-sizing: border-box; width: min(calc(100vw - 24px), 680px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow: auto; margin: auto; border: 1px solid var(--line); border-radius: 20px; background: var(--white); color: var(--ink); padding: 28px 22px 22px; box-shadow: 0 18px 55px #20304440; }
 .privacy-policy-dialog::backdrop { background: #14233388; backdrop-filter: blur(4px); }
 .privacy-policy-dialog h2 { margin: 0 0 18px 42px; color: var(--ink); font-size: 18px; line-height: 1.65; }
-.privacy-policy-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--line); padding-bottom: 9px; }
-.privacy-policy-tabs button { min-width: 0; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; background: #f3f6f7; color: var(--muted); padding: 6px 8px; font-size: 12px; font-weight: 800; line-height: 1.5; }
-.privacy-policy-tabs button[aria-selected="true"] { border-color: var(--teal); background: #e3f1ef; color: var(--teal); }
-.privacy-policy-tabs button:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 .privacy-policy-content { display: grid; gap: 14px; }
 .privacy-policy-content[hidden] { display: none; }
 .privacy-policy-content section { display: grid; gap: 8px; }
@@ -2850,10 +2846,6 @@ body.dark-mode .privacy-policy-content p,
 body.dark-mode .privacy-policy-content li { color: #e6edf3; }
 body.dark-mode .privacy-policy-content h3,
 body.dark-mode .privacy-policy-content strong { color: #7de0d3; }
-body.dark-mode .privacy-policy-content .privacy-policy-quote { background: #202d37; }
-body.dark-mode .privacy-policy-tabs { border-color: #2b3b49; }
-body.dark-mode .privacy-policy-tabs button { border-color: #2b3b49; background: #202d37; color: #aab8c5; }
-body.dark-mode .privacy-policy-tabs button[aria-selected="true"] { border-color: #3d7773; background: #193b3a; color: #7de0d3; }
 body.dark-mode .customer-account-button {
   border-color: #3d7773;
   background: #193b3a;
