@@ -734,7 +734,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       }
     })(),
     discount,
-    exportFormat: data.exportFormat === 'image' ? 'image' : 'image-high',
+    exportFormat: 'image-high',
     exportDate: typeof data.exportDate === 'string' ? data.exportDate : '',
     customerId: typeof data.customerId === 'string' && data.customerId.trim() ? data.customerId.trim() : null,
     customerName: typeof data.customerName === 'string' ? data.customerName : '',
@@ -2753,9 +2753,10 @@ function renderActiveSection() {
       : activeMainSection === 'invoices'
         ? 'إضافة فاتورة'
         : 'إضافة خدمة'
+    const compactLabel = activeMainSection === 'invoices' ? 'إضافة' : label
     addButton.setAttribute('aria-label', label)
     addButton.title = label
-    addButton.innerHTML = `<span>${label}</span>`
+    addButton.innerHTML = `<span class="add-button-full-label">${label}</span><span class="add-button-compact-label">${compactLabel}</span>`
   }
   if (servicesExportButton) servicesExportButton.hidden = activeMainSection !== 'services'
   if (activeMainSection !== 'customers') {
@@ -5294,11 +5295,6 @@ function openServicesExportDialog(rows: ExportServiceRow[], previousWindow: HTML
         <input id="export-customer-note" type="text" maxlength="100" placeholder="ملاحظة اختيارية">
       </label>
     </div>
-    <fieldset class="invoice-export-format services-export-format">
-      <legend>نوع التصدير</legend>
-      <label><input type="radio" name="services-export-format" value="image-high" checked> صورة فائقة</label>
-      <label><input type="radio" name="services-export-format" value="image"> صورة عادية</label>
-    </fieldset>
     <div class="services-export-preview">
       <p class="services-export-preview-status" aria-live="polite">جارٍ إعداد المعاينة...</p>
       <div class="export-preview-wrap">
@@ -5328,7 +5324,6 @@ function openServicesExportDialog(rows: ExportServiceRow[], previousWindow: HTML
   const preview = element.querySelector<HTMLImageElement>('#export-preview-image')!
   const previewStatus = element.querySelector<HTMLElement>('.services-export-preview-status')!
   const confirmButton = element.querySelector<HTMLButtonElement>('#confirm-services-export')!
-  const formatInputs = [...element.querySelectorAll<HTMLInputElement>('input[name="services-export-format"]')]
   let previewVersion = 0
   let previewUpdateTimer: number | undefined
   const exportDetails = () => ({
@@ -5346,7 +5341,7 @@ function openServicesExportDialog(rows: ExportServiceRow[], previousWindow: HTML
     if (version !== previewVersion) return
     if (Array.isArray(result) && result[0]) {
       preview.src = result[0]
-      previewStatus.textContent = 'تُعرض المعاينة بالصورة العادية؛ وسيُستخدم نوع التصدير المحدد عند التصدير.'
+      previewStatus.textContent = 'معاينة قائمة الأسعار.'
     } else {
       previewStatus.textContent = 'تعذر إعداد المعاينة.'
     }
@@ -5364,15 +5359,10 @@ function openServicesExportDialog(rows: ExportServiceRow[], previousWindow: HTML
   ;[nameInput, phoneInput, addressInput, noteInput].forEach((input) =>
     input.addEventListener('input', schedulePreview))
   confirmButton.addEventListener('click', async () => {
-    const selectedFormat = formatInputs.find((input) => input.checked)?.value
-    if (selectedFormat !== 'image-high' && selectedFormat !== 'image') {
-      showToast('اختر نوع التصدير.')
-      return
-    }
     const details = exportDetails()
     const successful = await exportServicesToImage(
       confirmButton,
-      selectedFormat === 'image-high' ? highQualityImageScale : 1,
+      highQualityImageScale,
       rows,
       details,
     )
@@ -6838,7 +6828,6 @@ function openInvoiceCustomerExportDialog(
   const isSaveCorrection = mode === 'save-correction'
   const isExportSave = mode === 'export-save'
   const allowDataEdit = !isExportOnly
-  const showFormat = isExportOnly
   const fixedInvoiceNumber = context?.sourceRecord
     ? (context.sourceRecord.rootInvoiceNumber || context.sourceRecord.invoiceNumber)
     : null
@@ -6857,7 +6846,7 @@ function openInvoiceCustomerExportDialog(
       </div>
       ${isExportOnly ? `
       <div class="invoice-export-readonly-note modal-note">
-        <p>سيتم تصدير الفاتورة الحالية كما هي بدون تعديل بياناتها. يمكنك اختيار نوع التصدير والمعاينة وإضافة ملاحظة اختيارية تُطبع في أسفل الفاتورة.</p>
+        <p>سيتم تصدير الفاتورة الحالية بدقة عالية كما هي. يمكنك المعاينة وإضافة ملاحظة اختيارية تُطبع في أسفل الفاتورة.</p>
       </div>` : `
       <div class="invoice-customer-fields">
         <div class="invoice-customer-name-field">
@@ -6892,12 +6881,6 @@ function openInvoiceCustomerExportDialog(
         <div class="invoice-export-final-card" hidden><span>الإجمالي بعد الخصم</span><strong data-invoice-total-after>${escapeHtml(formatCurrencyAmounts(data.totalsByCurrency))}</strong></div>
       </div>
       <div class="invoice-export-controls">
-        ${showFormat ? `
-        <fieldset class="invoice-export-format">
-          <legend>نوع التصدير</legend>
-          <label><input type="radio" name="invoice-export-format" value="image-high" checked> صورة فائقة</label>
-          <label><input type="radio" name="invoice-export-format" value="image"> صورة عادية</label>
-        </fieldset>` : ''}
         ${allowDataEdit ? `
         <fieldset class="invoice-discount-options">
           <legend>تفعيل الخصم</legend>
@@ -6923,7 +6906,7 @@ function openInvoiceCustomerExportDialog(
       <fieldset class="invoice-share-panel">
         <legend>مشاركة الفاتورة</legend>
         <button type="button" class="secondary-button invoice-share-button" data-invoice-share>مشاركة الفاتورة</button>
-        <p class="invoice-share-hint">ستتم مشاركة الفاتورة حسب نوع التصدير المحدد أعلاه.</p>
+        <p class="invoice-share-hint">ستتم مشاركة الفاتورة بدقة عالية.</p>
       </fieldset>` : ''}
       ${allowDataEdit ? '<p class="invoice-customer-identity-warning" data-invoice-customer-warning role="alert" aria-live="polite" hidden></p>' : ''}
       <div class="invoice-inline-preview" data-invoice-inline-preview hidden>
@@ -6958,7 +6941,6 @@ function openInvoiceCustomerExportDialog(
   const shareButton = backdrop.querySelector<HTMLButtonElement>('[data-invoice-share]')
   const closeButton = backdrop.querySelector<HTMLButtonElement>('.invoice-customer-export-close')!
   const cancelButton = backdrop.querySelector<HTMLButtonElement>('.invoice-customer-export-cancel')!
-  const formatInputs = [...backdrop.querySelectorAll<HTMLInputElement>('input[name="invoice-export-format"]')]
   const modeButtons = [...backdrop.querySelectorAll<HTMLButtonElement>('[data-invoice-discount-mode]')]
   const summary = backdrop.querySelector<HTMLElement>('.invoice-export-summary')!
   const discountCard = backdrop.querySelector<HTMLElement>('.invoice-export-discount-card')!
@@ -7002,7 +6984,7 @@ function openInvoiceCustomerExportDialog(
   }
   if (workshopNameInput) workshopNameInput.value = data.workshopName || ''
   if (exportNoteInput) exportNoteInput.value = data.exportNote || ''
-  formatInputs.forEach((input) => { input.checked = input.value === data.exportFormat })
+  data.exportFormat = 'image-high'
   if (allowDataEdit && data.discount) {
     activeDiscountMode = data.discount.mode
     if (data.discount.mode === 'percentage' && percentageInput) percentageInput.value = String(data.discount.value)
@@ -7071,8 +7053,7 @@ function openInvoiceCustomerExportDialog(
       : `قيمة الخصم${discount ? ` · ${invoiceCurrencyLabel(discount.currencyCode)}` : ''}`
   }
   const getFormatLabel = () => {
-    const selectedFormat = formatInputs.find((input) => input.checked)?.value
-    return selectedFormat === 'image-high' ? 'صورة فائقة' : 'صورة عادية'
+    return 'صورة فائقة'
   }
   const syncExportData = (notifyInvalid = false) => {
     const invalidField = allowDataEdit ? [
@@ -7138,10 +7119,7 @@ function openInvoiceCustomerExportDialog(
         data.payments = []
       }
     }
-    if (showFormat) {
-      const selectedFormat = formatInputs.find((input) => input.checked)?.value
-      data.exportFormat = selectedFormat === 'image-high' ? 'image-high' : 'image'
-    }
+    data.exportFormat = 'image-high'
     if (isExportOnly) {
       data.exportNote = (exportNoteInput?.value || '').trim()
     } else {
@@ -7330,7 +7308,6 @@ function openInvoiceCustomerExportDialog(
       amountInput,
       exportNoteInput,
       shareButton,
-      ...formatInputs,
       ...modeButtons,
     ].filter((control): control is HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement => Boolean(control)).forEach((control) => {
       control.disabled = disabled
@@ -7413,7 +7390,6 @@ function openInvoiceCustomerExportDialog(
     invalidatePreview()
   })
   responsibleTeacherInput?.addEventListener('input', invalidatePreview)
-  formatInputs.forEach((input) => input.addEventListener('change', invalidatePreview))
   exportNoteInput?.addEventListener('input', invalidatePreview)
   let sharingInvoice = false
   const setSharingInvoice = (sharing: boolean) => {
@@ -7425,10 +7401,10 @@ function openInvoiceCustomerExportDialog(
     if (!syncExportData(true)) return
     setSharingInvoice(true)
     try {
-      const files = await renderInvoiceImageFiles(data, data.exportFormat === 'image-high' ? highQualityImageScale : 1)
+      const files = await renderInvoiceImageFiles(data, highQualityImageScale)
       const result = await shareInvoiceFiles(files, data)
       if (result === 'shared') showToast('تم تسليم الفاتورة إلى التطبيق المختار.')
-      else if (result === 'downloaded') showToast('مشاركة الملفات غير مدعومة. تم تنزيل الفاتورة حسب النوع المحدد.')
+      else if (result === 'downloaded') showToast('مشاركة الملفات غير مدعومة. تم تنزيل الفاتورة بدقة عالية.')
     } catch (error) {
       console.error('Failed to share invoice:', error)
       showToast('تعذرت مشاركة الفاتورة. حاول مجددًا.')
@@ -7525,7 +7501,7 @@ function openInvoiceCustomerExportDialog(
         const successful = await exportInvoiceImage(
           confirmButton,
           data,
-          data.exportFormat === 'image-high' ? highQualityImageScale : 1,
+          highQualityImageScale,
         )
         if (!successful) {
           previewStatus.textContent = 'تعذر تصدير الفاتورة. يمكنك المحاولة مجددًا.'
@@ -7584,7 +7560,7 @@ function openInvoiceCustomerExportDialog(
         const successful = await exportInvoiceImage(
           confirmButton,
           data,
-          data.exportFormat === 'image-high' ? highQualityImageScale : 1,
+          highQualityImageScale,
         )
         if (!successful) {
           previewStatus.textContent = 'تعذر تصدير الفاتورة. يمكنك المحاولة مجددًا.'
@@ -8275,7 +8251,7 @@ function renderExportDialog(options?: {
           data.workshopName = sourceRecord.workshopName || ''
           data.responsibleTeacherName = sourceRecord.responsibleTeacherName || accountProfile.name
           data.discount = sourceRecord.discount ? { ...sourceRecord.discount } : null
-          data.exportFormat = sourceRecord.exportFormat
+          data.exportFormat = 'image-high'
           const hasSecondaryInvoiceRows = data.rows.some((row) => row.currencyCode === 'SECONDARY')
           data.exchangeRateAtIssue = hasSecondaryInvoiceRows && isSecondaryCurrencyConfigured()
             ? settings.exchangeRate

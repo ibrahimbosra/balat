@@ -368,6 +368,7 @@ body.dark-mode .main-sections button.active { border-color: #3d7773; background:
 .list-head-actions { display: flex; align-items: center; gap: 8px; order: -1; }
 .list-head .services-export-button { width: auto; min-width: 0; padding: 0 10px; }
 .list-head .services-export-button[hidden] { display: none; }
+.add-button-compact-label { display: none; }
 .list-head h1 {
   position: absolute;
   width: 1px;
@@ -3277,6 +3278,62 @@ body.dark-mode .modal-actions .cancel-delete-confirm {
 }
 body.dark-mode .cancel-delete-confirm:hover { background: #214c40; }
 
+@media (max-width: 420px) {
+  .list-head:has(.invoice-status-filters) {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+  .list-head:has(.invoice-status-filters) .list-head-actions {
+    position: absolute;
+    right: 0;
+    left: auto;
+    top: 4px;
+    order: 0;
+  }
+  .list-head:has(.invoice-status-filters) #main-add {
+    width: 86px;
+    min-width: 86px;
+    padding-inline: 4px;
+  }
+  .list-head:has(.invoice-status-filters) .add-button-full-label {
+    display: inline;
+  }
+  .list-head:has(.invoice-status-filters) .add-button-compact-label {
+    display: none;
+  }
+  .list-head-title-group:has(.invoice-status-filters) {
+    position: absolute;
+    right: 96px;
+    left: 0;
+    top: 4px;
+    min-width: 0;
+    overflow: visible;
+  }
+  .list-head-title-group:has(.invoice-status-filters) .invoice-status-filters {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    direction: rtl;
+    justify-content: flex-start;
+  }
+  .list-head-title-group:has(.invoice-status-filters) .invoice-status-filters button {
+    min-width: 0;
+    padding-inline: 5px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 350px) {
+  .list-head-title-group:has(.invoice-status-filters) .invoice-status-filters {
+    gap: 3px;
+  }
+  .list-head-title-group:has(.invoice-status-filters) .invoice-status-filters button {
+    padding-inline: 3px;
+    font-size: 9px;
+  }
+}
+
 @media (max-width: 599px) {
   .list-head:has(.customer-view-switcher) { flex-wrap: wrap; row-gap: 8px; }
   .list-head:has(.customer-view-switcher) .customer-view-switcher { gap: 12px; }
@@ -3285,6 +3342,23 @@ body.dark-mode .cancel-delete-confirm:hover { background: #214c40; }
   .list-head-title-group:has(.invoice-status-filters) { flex-wrap: wrap; row-gap: 8px; }
   .invoice-status-filters { gap: 5px; }
   .invoice-status-filters button { padding-inline: 8px; font-size: 11px; }
+  .list-head:has(.invoice-status-filters) {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    column-gap: 10px;
+  }
+  .list-head-title-group:has(.invoice-status-filters) {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .list-head-title-group:has(.invoice-status-filters) .invoice-status-filters {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+  .list-head-actions:has(#main-add) {
+    flex: 0 0 auto;
+  }
   .modal-backdrop:has(.account-statement-modal) { padding: 8px; }
   .modal-backdrop:has(.account-statement-modal) > .modal {
     width: 100%;
