@@ -41,12 +41,12 @@ import { normalizeMeasurementUnits, systemMeasurementUnits, type MeasurementUnit
 import { openUsagePolicyDialog } from './privacy-policy'
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyAnaTxPXhxMI3A-U4IucbEDfQ8hOTbix_w',
-  authDomain: 'msalma-1d983.firebaseapp.com',
-  projectId: 'msalma-1d983',
-  storageBucket: 'msalma-1d983.firebasestorage.app',
-  messagingSenderId: '1029462661783',
-  appId: '1:1029462661783:web:61a7c2fd8336326fab27d2',
+  apiKey: 'AIzaSyA6vJKiUb9r7sPxf8yAbzljAucoVtvge-A',
+  authDomain: 'princebosra7.firebaseapp.com',
+  projectId: 'princebosra7',
+  storageBucket: 'princebosra7.firebasestorage.app',
+  messagingSenderId: '16438515721',
+  appId: '1:16438515721:web:e8fcb92ec13337a03900d8',
 }
 
 initializeApp(firebaseConfig)
@@ -435,11 +435,6 @@ function loadCachedSettings(ownerId: string): AppSettings {
 function saveCachedSettings(ownerId: string, value: AppSettings) {
   const { secondaryCurrencyName: _legacyName, ...settingsWithoutName } = value
   localStorage.setItem(settingsKey(ownerId), JSON.stringify(settingsWithoutName))
-}
-
-function resolveDataUserId(user: User): string {
-  const shared = new Set(['mothanamsa@gmail.com', 'msalma@gmail.com'])
-  return shared.has(user.email?.trim().toLowerCase() || '') ? '8zgVSfgflNStj4rlBblTUKE7zi42' : user.uid
 }
 
 function parseWorkService(id: string, data: Record<string, unknown>): WorkService | null {
@@ -987,7 +982,7 @@ function renderAuth(
         }
         try {
           await setDoc(
-            doc(db, 'users', resolveDataUserId(credential.user), 'accountProfiles', credential.user.uid),
+            doc(db, 'users', credential.user.uid, 'accountProfiles', credential.user.uid),
             { name, phone },
             { merge: true },
           )
@@ -8545,7 +8540,7 @@ async function startAuth() {
     /* Firebase can still report the current auth state. */
   }
   onAuthStateChanged(auth, async (user) => {
-    const ownerId = user ? resolveDataUserId(user) : ''
+    const ownerId = user?.uid || ''
     if (currentUser?.uid !== user?.uid || dataUserId !== ownerId) authSessionId += 1
     currentUser = user
     dataUserId = ownerId
