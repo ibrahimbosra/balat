@@ -271,11 +271,11 @@ const money = (value: number) =>
   Number.isFinite(value)
     ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value)
     : '—'
+export const USD_CURRENCY_SYMBOL = '$'
 const formatLocalDateInput = (date = new Date()) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 const formatUsdPlainAmount = (value: number) =>
-  `${money(value)} ${Math.abs(value - 1) < 0.00001 ? 'دولار' : 'دولارات'}`
-export const USD_CURRENCY_SYMBOL = '$'
+  `${USD_CURRENCY_SYMBOL}${money(value)}`
 export const formatUsdAmount = (value: number) => `${money(value)} ${USD_CURRENCY_SYMBOL}`
 const invoiceQuantity = (value: number) =>
   Number.isFinite(value)
@@ -301,7 +301,7 @@ function safeSettings(value: unknown): AppSettings {
       ? data.exchangeRate
       : 0,
     darkMode: typeof data.darkMode === 'boolean' ? data.darkMode : true,
-    secondaryCurrencySymbol: typeof data.secondaryCurrencySymbol === 'string' ? data.secondaryCurrencySymbol.trim().slice(0, 15) : '',
+    secondaryCurrencySymbol: typeof data.secondaryCurrencySymbol === 'string' ? data.secondaryCurrencySymbol.trim().slice(0, 10) : '',
     secondaryCurrencyName: '',
     showSecondaryForUsdServices: typeof data.showSecondaryForUsdServices === 'boolean'
       ? data.showSecondaryForUsdServices
@@ -318,18 +318,17 @@ function safeSettings(value: unknown): AppSettings {
 }
 
 function isSecondaryCurrencyConfigured() {
+  const symbol = settings.secondaryCurrencySymbol.trim()
   return settings.secondaryCurrencyEnabled
-    && Boolean(settings.secondaryCurrencyName.trim())
-    && Boolean(settings.secondaryCurrencySymbol.trim())
+    && symbol.length > 0
+    && symbol.length <= 10
     && Number.isFinite(settings.exchangeRate)
     && settings.exchangeRate > 0
 }
 
 function secondaryCurrencyLabel() {
-  const name = settings.secondaryCurrencyName.trim()
   const symbol = settings.secondaryCurrencySymbol.trim()
-  if (name && symbol) return `${name} (${symbol})`
-  return name || symbol || 'العملة الثانوية'
+  return symbol || 'العملة الثانوية'
 }
 
 function formatSecondaryCurrency(value: number) {
@@ -339,17 +338,17 @@ function formatSecondaryCurrency(value: number) {
 function formatSecondaryCurrencyAtRate(
   usdAmount: number,
   exchangeRate: number | null | undefined,
-  currencyName: string | undefined,
+  _currencyName: string | undefined,
   currencySymbol: string | undefined,
 ) {
   if (
     !Number.isFinite(usdAmount)
     || !Number.isFinite(exchangeRate)
     || (exchangeRate ?? 0) <= 0
-    || !currencyName?.trim()
     || !currencySymbol?.trim()
+    || currencySymbol.trim().length > 10
   ) return null
-  return `${money(usdAmount * exchangeRate!)} ${currencyName.trim()} (${currencySymbol.trim()})`
+  return `${money(usdAmount * exchangeRate!)} ${currencySymbol.trim()}`
 }
 
 function invoiceSecondaryEquivalent(
@@ -362,10 +361,9 @@ function invoiceSecondaryEquivalent(
   const converted = convertCurrencyAmount(amount, currencyCode, otherCurrency, data.exchangeRateAtIssue)
   if (converted === null) return null
   if (otherCurrency === 'USD') return `${money(converted)} ${USD_CURRENCY_SYMBOL}`
-  const name = (data.secondaryCurrencyNameAtIssue || '').trim()
   const symbol = (data.secondaryCurrencySymbolAtIssue || '').trim()
-  if (!name || !symbol) return null
-  return `${money(converted)} ${name} (${symbol})`
+  if (!symbol || symbol.length > 10) return null
+  return `${money(converted)} ${symbol}`
 }
 
 function safeCompanyProfile(value: unknown): CompanyProfile {
@@ -681,7 +679,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
         ? item.secondaryCurrencyNameAtPayment
         : '',
       secondaryCurrencySymbolAtPayment: typeof item.secondaryCurrencySymbolAtPayment === 'string'
-        ? item.secondaryCurrencySymbolAtPayment
+        ? item.secondaryCurrencySymbolAtPayment.trim().slice(0, 10)
         : '',
       allocationCurrencyCode: parseCurrencyCode(item.allocationCurrencyCode),
       allocatedAmount: typeof item.allocatedAmount === 'number'
@@ -754,7 +752,7 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
       ? data.secondaryCurrencyNameAtIssue
       : '',
     secondaryCurrencySymbolAtIssue: typeof data.secondaryCurrencySymbolAtIssue === 'string'
-      ? data.secondaryCurrencySymbolAtIssue
+      ? data.secondaryCurrencySymbolAtIssue.trim().slice(0, 10)
       : '',
     savedAt: typeof data.savedAt === 'string' ? data.savedAt : '',
     createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
@@ -1362,24 +1360,22 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
   const canExportInCurrency = (targetCurrency: CurrencyCode) => linkedInvoices.every((record) => {
     const hasUnconvertibleInvoiceLines = record.rows.some((row) => {
       if (row.currencyCode === 'SECONDARY'
-        && (!record.secondaryCurrencyNameAtIssue || !record.secondaryCurrencySymbolAtIssue)) return true
+        && (!record.secondaryCurrencySymbolAtIssue || record.secondaryCurrencySymbolAtIssue.trim().length > 10)) return true
       if (row.currencyCode === 'SECONDARY' && targetCurrency === 'SECONDARY') {
-        return record.secondaryCurrencyNameAtIssue !== settings.secondaryCurrencyName
-          || record.secondaryCurrencySymbolAtIssue !== settings.secondaryCurrencySymbol
+        return record.secondaryCurrencySymbolAtIssue !== settings.secondaryCurrencySymbol
       }
       return convertCurrencyAmount(row.total, row.currencyCode, targetCurrency, record.exchangeRateAtIssue) === null
     })
     if (hasUnconvertibleInvoiceLines) return false
     return record.payments.every((payment) => {
       if (payment.allocationCurrencyCode === 'SECONDARY'
-        && (!record.secondaryCurrencyNameAtIssue || !record.secondaryCurrencySymbolAtIssue)) return false
+        && (!record.secondaryCurrencySymbolAtIssue || record.secondaryCurrencySymbolAtIssue.trim().length > 10)) return false
       if (payment.currencyCode === 'SECONDARY'
-        && (!payment.secondaryCurrencyNameAtPayment || !payment.secondaryCurrencySymbolAtPayment)) return false
+        && (!payment.secondaryCurrencySymbolAtPayment || payment.secondaryCurrencySymbolAtPayment.trim().length > 10)) return false
       if (targetCurrency === 'SECONDARY'
         && payment.exchangeRateAtPayment !== null
         && (
-          payment.secondaryCurrencyNameAtPayment !== settings.secondaryCurrencyName
-          || payment.secondaryCurrencySymbolAtPayment !== settings.secondaryCurrencySymbol
+          payment.secondaryCurrencySymbolAtPayment !== settings.secondaryCurrencySymbol
         )) return false
       if (convertCurrencyAmount(
         payment.allocatedAmount,
@@ -1390,16 +1386,14 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
       if (payment.currencyCode === targetCurrency) {
         return targetCurrency !== 'SECONDARY'
           || (
-            payment.secondaryCurrencyNameAtPayment === settings.secondaryCurrencyName
-            && payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
+            payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
           )
       }
       if (payment.exchangeRateAtPayment === null) return false
       return targetCurrency !== 'SECONDARY'
         || payment.currencyCode === 'USD'
         || (
-          payment.secondaryCurrencyNameAtPayment === settings.secondaryCurrencyName
-          && payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
+          payment.secondaryCurrencySymbolAtPayment === settings.secondaryCurrencySymbol
         )
     })
   })
@@ -1418,7 +1412,7 @@ function renderCustomerAccountExportConfirmation(accountBackdrop: HTMLDivElement
           عملة إصدار الكشف
           <select id="account-export-currency">
             <option value="native">عرض كل عملية بعملتها الأصلية</option>
-            <option value="USD" ${canExportUsd ? '' : 'disabled'}>تحويل إلى الدولار${canExportUsd ? '' : ' — يتعذر تحويل بعض السجلات لغياب سعر تاريخي'}</option>
+            <option value="USD" ${canExportUsd ? '' : 'disabled'}>تحويل إلى $${canExportUsd ? '' : ' — يتعذر تحويل بعض السجلات لغياب سعر تاريخي'}</option>
             ${settings.secondaryCurrencyEnabled && isSecondaryCurrencyConfigured()
               ? `<option value="SECONDARY" ${canExportSecondary ? '' : 'disabled'}>تحويل إلى ${escapeHtml(invoiceCurrencyLabel('SECONDARY'))}${canExportSecondary ? '' : ' — يتعذر تحويل بعض السجلات لغياب سعر تاريخي'}</option>`
               : ''}
@@ -3027,8 +3021,7 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
     && isSecondaryCurrencyConfigured()
     && (!(remaining.SECONDARY && remaining.SECONDARY > 0.00001)
       || (
-        sourceRecord.secondaryCurrencyNameAtIssue === settings.secondaryCurrencyName
-        && sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
+        sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
       ))
   const canSetExchangeRate = isSecondaryCurrencyConfigured()
     || sourceRecord.exchangeRateAtIssue !== null
@@ -3040,7 +3033,7 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
     <form id="invoice-payment-form" class="service-form" novalidate>
       <label>استلام الدفع بعملة
         <select name="currencyCode">
-          <option value="USD">الدولار ($)</option>
+          <option value="USD">$</option>
           ${canReceiveSecondary ? `<option value="SECONDARY">${escapeHtml(invoiceCurrencyLabelWithSnapshot('SECONDARY', settings.secondaryCurrencyName, settings.secondaryCurrencySymbol))}</option>` : ''}
         </select>
       </label>
@@ -3049,7 +3042,7 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
           ${availableCurrencies.map((currencyCode) => `<option value="${currencyCode}">${escapeHtml(invoiceCurrencyLabelWithSnapshot(currencyCode, secondaryCurrencyName, secondaryCurrencySymbol))} · متبقي ${escapeHtml(formatCurrencyAmount(remaining[currencyCode] || 0, currencyCode, secondaryCurrencyName, secondaryCurrencySymbol))}</option>`).join('')}
         </select>
       </label>
-      ${canSetExchangeRate ? `<label data-payment-rate-field>سعر الصرف بتاريخ الدفعة (قيمة الدولار)
+      ${canSetExchangeRate ? `<label data-payment-rate-field>سعر الصرف بتاريخ الدفعة (قيمة $)
         <input name="exchangeRate" type="number" min="0.000001" step="any" inputmode="decimal" value="${settings.exchangeRate > 0 ? escapeHtml(String(settings.exchangeRate)) : ''}">
         <small>اختياري عند تطابق العملتين لتوثيق سعر هذا التاريخ، ومطلوب عند اختلاف عملة القبض عن عملة رصيد الفاتورة.</small>
       </label>` : ''}
@@ -3340,7 +3333,7 @@ function renderEditInvoicePaymentDialog(sourceRecord: InvoiceRecord, paymentInde
     <h2>فاتورة رقم ${escapeHtml(fixedInvoiceNumber)}</h2>
     <form id="edit-invoice-payment-form" class="service-form" novalidate>
       <label>مبلغ الدفعة (${escapeHtml(paymentCurrencyLabel)})<input name="amount" type="number" min="0.01" max="${maxAmount}" step="0.01" inputmode="decimal" required value="${escapeHtml(String(payment.amount))}"><small>تُخصم هذه الدفعة من رصيد ${escapeHtml(allocationCurrencyLabel)} وفق سعرها المحفوظ (${escapeHtml(formatCurrencyAmount(payment.allocatedAmount, payment.allocationCurrencyCode, sourceRecord.secondaryCurrencyNameAtIssue, sourceRecord.secondaryCurrencySymbolAtIssue))}).</small></label>
-      ${canEditExchangeRate ? `<label>سعر الصرف المحفوظ (قيمة الدولار)
+      ${canEditExchangeRate ? `<label>سعر الصرف المحفوظ (قيمة $)
         <input name="exchangeRate" type="number" min="0.000001" step="any" inputmode="decimal" value="${payment.exchangeRateAtPayment === null ? '' : escapeHtml(String(payment.exchangeRateAtPayment))}">
         <small>سيُعاد حساب المبلغ المخصص عند تغيير هذا السعر.</small>
       </label>` : ''}
@@ -3688,19 +3681,21 @@ function renderServiceEditor(existing?: WorkService) {
     ? '<button type="button" class="custom-select-more" aria-expanded="false">عرض المزيد من وحدات القياس</button>'
     : ''
   const currencyOptionsMarkup = [
-    { code: 'USD', name: 'الدولار الأمريكي', symbol: USD_CURRENCY_SYMBOL, description: 'USD' },
+    { code: 'USD', name: '$', symbol: USD_CURRENCY_SYMBOL, description: 'USD' },
     {
       code: 'SECONDARY',
-      name: settings.secondaryCurrencyName.trim(),
+      name: '',
       symbol: settings.secondaryCurrencySymbol.trim(),
-      description: 'العملة الثانوية المسجلة في الإعدادات',
+      description: 'رمز العملة الثانوية',
     },
   ].map((currency) => {
-    const label = `${currency.name} (${currency.symbol})`
+    const label = currency.code === 'USD'
+      ? '$'
+      : currency.symbol
     return `
       <button type="button" class="custom-select-option currency-select-option" role="option" data-value="${currency.code}" data-label="${escapeHtml(label)}" data-symbol="${escapeHtml(currency.symbol)}">
         <span class="currency-option-symbol">${escapeHtml(currency.symbol)}</span>
-        <span class="currency-option-copy"><strong>${escapeHtml(currency.name)}</strong><small>${escapeHtml(currency.description)}</small></span>
+        <span class="currency-option-copy"><strong>${escapeHtml(currency.code === 'USD' ? '$' : currency.symbol)}</strong><small>${escapeHtml(currency.description)}</small></span>
         <svg class="currency-option-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
       </button>`
   }).join('')
@@ -4477,15 +4472,15 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
     <label class="switch-row"><span>تفعيل العملة الثانوية</span><input id="secondary-currency-enabled" type="checkbox" ${settings.secondaryCurrencyEnabled ? 'checked' : ''}><i></i></label>
     <div id="currency-fields" class="${settings.secondaryCurrencyEnabled ? '' : 'hidden'}">
       <div class="currency-fields-row">
-        <label>رمز العملة<input id="secondary-currency-symbol" type="text" maxlength="15" value="${escapeHtml(settings.secondaryCurrencySymbol)}" placeholder="مثال: ل.س" required></label>
+        <label>رمز العملة<input id="secondary-currency-symbol" type="text" maxlength="10" value="${escapeHtml(settings.secondaryCurrencySymbol)}" placeholder="مثال: ل.س" required></label>
         <label>سعر الصرف<input id="exchange-rate" type="number" min="0.000001" step="0.000001" value="${settings.exchangeRate || ''}" placeholder="أدخل سعر الصرف"></label>
       </div>
-      <small class="currency-exchange-help">عدد وحدات العملة الثانوية مقابل دولار أمريكي واحد.</small>
+      <small class="currency-exchange-help">عدد وحدات العملة الثانوية مقابل $1 واحد.</small>
       <section class="secondary-currency-preferences" aria-labelledby="secondary-currency-preferences-title">
         <h3 id="secondary-currency-preferences-title">تفضيلات العملة الثانوية</h3>
-        <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. يمكن للفاتورة أن تحتوي مبالغ بالدولار وبالعملة الثانوية في آن واحد، ولكل عملة رصيدها الأصلي حسب مبالغ الفاتورة والدفعات والتسويات المرتبطة بها.</p>
-        <label class="switch-row"><span>عرض المقابل بالعملة الثانوية للخدمات المسعرة بالدولار</span><input id="show-secondary-for-usd-services" type="checkbox" ${settings.showSecondaryForUsdServices ? 'checked' : ''}><i></i></label>
-        <label class="switch-row"><span>عرض المقابل بالدولار للخدمات المسعرة بالعملة الثانوية</span><input id="show-usd-for-secondary-services" type="checkbox" ${settings.showUsdForSecondaryServices ? 'checked' : ''}><i></i></label>
+        <p>تبقى الأسعار محفوظة بعملتها الأصلية ولا تتغير بتغير سعر الصرف. يمكن للفاتورة أن تحتوي مبالغ بـ$ وبالعملة الثانوية في آن واحد، ولكل عملة رصيدها الأصلي حسب مبالغ الفاتورة والدفعات والتسويات المرتبطة بها.</p>
+        <label class="switch-row"><span>عرض المقابل بالعملة الثانوية للخدمات المسعرة بـ$</span><input id="show-secondary-for-usd-services" type="checkbox" ${settings.showSecondaryForUsdServices ? 'checked' : ''}><i></i></label>
+        <label class="switch-row"><span>عرض المقابل بـ$ للخدمات المسعرة بالعملة الثانوية</span><input id="show-usd-for-secondary-services" type="checkbox" ${settings.showUsdForSecondaryServices ? 'checked' : ''}><i></i></label>
         <label class="switch-row"><span>إظهار العملتين في الشاشات والتقارير التي تدعم العرض بالعملتين</span><input id="show-dual-currency-documents" type="checkbox" ${settings.showDualCurrencyDocuments ? 'checked' : ''}><i></i></label>
       </section>
     </div>
@@ -4500,13 +4495,37 @@ function renderCurrencySettings(content: HTMLElement, closeSettings: () => void)
   const error = content.querySelector<HTMLElement>('#currency-error')!
   enabled.addEventListener('change', () =>
     content.querySelector('#currency-fields')!.classList.toggle('hidden', !enabled.checked))
-  const currencyInputs = [currencySymbol, exchangeRateInput]
+  currencySymbol.addEventListener('input', () => {
+    if (currencySymbol.value.length > 10) {
+      currencySymbol.value = currencySymbol.value.slice(0, 10)
+      error.textContent = 'رمز العملة الثانوية لا يمكن أن يتجاوز 10 أحرف.'
+      return
+    }
+    error.textContent = ''
+  })
+  currencySymbol.addEventListener('paste', (event) => {
+    const pasted = event.clipboardData?.getData('text') || ''
+    if (currencySymbol.value.length + pasted.length > 10) {
+      event.preventDefault()
+      const start = currencySymbol.selectionStart ?? currencySymbol.value.length
+      const end = currencySymbol.selectionEnd ?? start
+      const available = Math.max(0, 10 - (currencySymbol.value.length - (end - start)))
+      currencySymbol.setRangeText(pasted.slice(0, available), start, end, 'end')
+      error.textContent = 'رمز العملة الثانوية لا يمكن أن يتجاوز 10 أحرف.'
+    }
+  })
+  const currencyInputs = [exchangeRateInput]
   currencyInputs.forEach((input) =>
     input.addEventListener('input', () => { error.textContent = '' }))
   content.querySelector('#save-currency')!.addEventListener('click', async () => {
     if (!currentUser) return
     const symbol = currencySymbol.value.trim()
     const exchangeRate = Number(exchangeRateInput.value)
+    if (symbol.length > 10) {
+      error.textContent = 'رمز العملة الثانوية لا يمكن أن يتجاوز 10 أحرف.'
+      currencySymbol.focus()
+      return
+    }
     if (enabled.checked && !symbol) {
       error.textContent = 'أدخل رمز العملة الثانوية.'
       currencySymbol.focus()
@@ -5740,9 +5759,13 @@ function drawInvoiceSummary(
       ))
       remainingTotals = {}
       for (const currencyCode of ['USD', 'SECONDARY'] as const) {
+        const roundingTotal = exportPayments.reduce((sum, payment) =>
+          (payment.allocationCurrencyCode || 'USD') === currencyCode
+            ? sum + (Number.isFinite(payment.roundingAdjustment) ? Number(payment.roundingAdjustment) : 0)
+            : sum, 0)
         remainingTotals[currencyCode] = Math.max(
           0,
-          (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0),
+          (netTotals[currencyCode] || 0) - (paidTotals[currencyCode] || 0) - roundingTotal,
         )
       }
       const isFullyPaid = getCurrencyAmountsTotal(remainingTotals) <= 0.00001
@@ -7701,11 +7724,9 @@ function renderExportDialog(options?: {
     })
   }
   let exportDialogOpening = false
-  const invoiceSecondaryCurrencyMatchesSource = !options?.sourceRecord?.secondaryCurrencyNameAtIssue
-    || (
-      options.sourceRecord.secondaryCurrencyNameAtIssue === settings.secondaryCurrencyName
-      && options.sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
-    )
+  const invoiceSecondaryCurrencyMatchesSource = !options?.sourceRecord
+    || !options.sourceRecord.secondaryCurrencySymbolAtIssue
+    || options.sourceRecord.secondaryCurrencySymbolAtIssue === settings.secondaryCurrencySymbol
   const secondaryCurrencyAvailableForInvoice = settings.secondaryCurrencyEnabled
     && isSecondaryCurrencyConfigured()
     && invoiceSecondaryCurrencyMatchesSource
@@ -8062,7 +8083,7 @@ function renderExportDialog(options?: {
             <span class="export-price-stepper">
               <button type="button" class="export-price-adjust export-price-increase" data-export-adjust="increase" data-service-id="${service.id}" aria-label="زيادة السعر" ${checked ? '' : 'disabled'}>▲</button>
               <span class="export-price-input-wrap">
-                <span class="export-price-dollar" aria-hidden="true">${service.currencyCode === 'USD' ? 'دولار' : escapeHtml(secondaryCurrencyLabel())}</span>
+                <span class="export-price-dollar" aria-hidden="true">${service.currencyCode === 'USD' ? '$' : escapeHtml(secondaryCurrencyLabel())}</span>
                 <input type="number" min="0" step="${service.currencyCode === 'USD' ? '0.25' : '1'}" data-export-price="${service.id}" value="${exportPrice}" ${checked ? '' : 'disabled'}>
               </span>
               <button type="button" class="export-price-adjust export-price-decrease" data-export-adjust="decrease" data-service-id="${service.id}" aria-label="إنقاص السعر" ${checked ? '' : 'disabled'}>▼</button>

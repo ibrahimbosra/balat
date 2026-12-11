@@ -150,7 +150,7 @@ function normalizedSettings(value: unknown): BackupSettings {
     ? data.exchangeRate
     : 0
   const secondaryCurrencySymbol = typeof data.secondaryCurrencySymbol === 'string' && data.secondaryCurrencySymbol.trim()
-    ? data.secondaryCurrencySymbol.trim().slice(0, 15)
+    ? data.secondaryCurrencySymbol.trim().slice(0, 10)
     : ''
   const companyData = isRecord(data.companyProfile) ? data.companyProfile : {}
   const text = (value: unknown, maxLength: number) =>
