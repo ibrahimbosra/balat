@@ -686,7 +686,11 @@ function parseInvoiceRecord(id: string, data: Record<string, unknown>): InvoiceR
         && Number.isFinite(item.allocatedAmount)
         && item.allocatedAmount >= 0
         ? item.allocatedAmount
-        : (typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : 0),
+        : (parseCurrencyCode(item.currencyCode) === parseCurrencyCode(item.allocationCurrencyCode)
+          && typeof item.amount === 'number'
+          && Number.isFinite(item.amount)
+          ? item.amount
+          : 0),
       roundingAdjustment: typeof item.roundingAdjustment === 'number'
         && Number.isFinite(item.roundingAdjustment)
         && item.roundingAdjustment > 0
@@ -1998,7 +2002,11 @@ async function exportCustomerAccountStatementA4(
       const invoiceNet = getInvoiceNetTotals(record)
       const invoicePaid = reportCurrency === 'native'
         ? getInvoiceSettledTotals(record)
-        : { [reportCurrency]: record.payments.reduce((sum, payment) => sum + (convertPayment(payment, reportCurrency) || 0), 0) }
+        : (() => {
+          const settled = getInvoiceSettledTotals(record)
+          const converted = convertAmounts(settled, record.exchangeRateAtIssue, reportCurrency)
+          return converted === null ? { [reportCurrency]: 0 } : { [reportCurrency]: converted }
+        })()
       const invoiceValues = reportCurrency === 'native'
         ? [
           formatInvoiceAmountsForReport(record, invoiceNet),
@@ -3102,6 +3110,11 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
       limitLabel.textContent = 'أدخل سعر صرف صالحًا لحساب الحد الأقصى للدفعة.'
       return
     }
+    if (receiveCode === 'USD' && allocationCode === 'SECONDARY' && maxReceived > 0 && maxReceived < 0.01) {
+      amountInput.max = '0'
+      limitLabel.textContent = `المقابل أقل من سنت بـ$ بهذا السعر (${money(maxReceived)} $). ادفع الرصيد المتبقي بالليرة، أي ${formatCurrencyAmount(remainingAmount, allocationCode, secondaryCurrencyName, secondaryCurrencySymbol)}.`
+      return
+    }
     amountInput.max = String(maxReceived)
     limitLabel.textContent = `الحد الأقصى المقبول: ${formatCurrencyAmount(maxReceived, receiveCode)} · سيُخصم حتى ${formatCurrencyAmount(remainingAmount, allocationCode, secondaryCurrencyName, secondaryCurrencySymbol)} من رصيد الفاتورة.`
   }
@@ -3121,6 +3134,12 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
     )
     if (maxReceived === null) {
       error.textContent = 'أدخل سعر صرف صالحًا قبل تسديد الرصيد بالكامل.'
+      return
+    }
+    if (receiveCode === 'USD' && allocationCode === 'SECONDARY' && maxReceived > 0 && maxReceived < 0.01) {
+      amountInput.value = ''
+      fullSettlement = false
+      error.textContent = `المقابل أقل من سنت بـ$ بهذا السعر. ادفع الرصيد بالليرة، أي ${formatCurrencyAmount(remaining[allocationCode] || 0, allocationCode, secondaryCurrencyName, secondaryCurrencySymbol)}.`
       return
     }
     amountInput.value = String(Number(maxReceived.toFixed(2)))
@@ -3163,6 +3182,12 @@ function renderAddInvoicePaymentDialog(sourceRecord: InvoiceRecord) {
       exchangeRateAtPayment,
     )
     const remainingAmount = remaining[allocationCurrencyCode] || 0
+    if (paymentCurrencyCode === 'USD'
+      && allocationCurrencyCode === 'SECONDARY'
+      && amount < 0.01) {
+      error.textContent = `المقابل أقل من سنت بـ$ بهذا السعر المسجل. ادفع ${formatCurrencyAmount(remainingAmount, 'SECONDARY', secondaryCurrencyName, secondaryCurrencySymbol)} بالليرة بدلاً من اقتراح دفعة بـ$.`
+      return
+    }
     if (allocatedAmount === null || allocatedAmount - remainingAmount > 0.00001) {
       error.textContent = `مبلغ التسوية يتجاوز الرصيد المتبقي بعملة ${invoiceCurrencyLabelWithSnapshot(allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)} (${formatCurrencyAmount(remainingAmount, allocationCurrencyCode, secondaryCurrencyName, secondaryCurrencySymbol)}).`
       return
